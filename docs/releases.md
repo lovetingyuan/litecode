@@ -2,11 +2,11 @@
 
 The [Desktop release workflow](../.github/workflows/release.yml) uses the official [Tauri GitHub Action](https://github.com/tauri-apps/tauri-action). A stable version tag builds these packages into one GitHub Release draft.
 
-| Platform                      | Downloads                       |
-| ----------------------------- | ------------------------------- |
-| Windows x64                   | NSIS installer and portable ZIP |
-| macOS Apple Silicon and Intel | A DMG per architecture          |
-| Linux x64                     | AppImage and Debian package     |
+| Platform            | Downloads                       |
+| ------------------- | ------------------------------- |
+| Windows x64         | NSIS installer and portable ZIP |
+| macOS Apple Silicon | DMG installer                   |
+| Linux x64           | AppImage and Debian package     |
 
 ## One-time setup
 
@@ -16,7 +16,7 @@ macOS packages use ad-hoc signing. For local acceptance, follow the macOS **Priv
 
 ## Test the build
 
-In **Actions → Desktop release → Run workflow**, select a branch that includes the workflow. The four jobs produce downloadable workflow artifacts without updater signatures. Use those artifacts to verify fresh installation, startup, opening a workspace, and searching files on each platform.
+In **Actions → Desktop release → Run workflow**, select a branch that includes the workflow. The three jobs produce downloadable workflow artifacts without updater signatures. Use those artifacts to verify fresh installation, startup, opening a workspace, and searching files on each platform.
 
 ## Publish a version
 

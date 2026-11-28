@@ -23,7 +23,7 @@ jobs:
     strategy:
       fail-fast: false
       # The official action updates the same draft and latest.json for every platform.
-      max-parallel: ${{ github.event_name == 'push' && 1 || 4 }}
+      max-parallel: ${{ github.event_name == 'push' && 1 || 3 }}
       matrix:
         include:
           - runner: windows-2025
@@ -33,9 +33,6 @@ jobs:
           - runner: macos-15
             ripgrep-target: aarch64-apple-darwin
             ripgrep-sha256: 378e973289176ca0c6054054ee7f631a065874a352bf43f0fa60ef079b6ba715
-          - runner: macos-15-intel
-            ripgrep-target: x86_64-apple-darwin
-            ripgrep-sha256: 64811cb24e77cac3057d6c40b63ac9becf9082eedd54ca411b475b755d334882
 
     steps:
       - uses: actions/checkout@v7
@@ -162,7 +159,7 @@ jobs:
           jq -e '
             map(.name) |
             any(endswith("-setup.exe")) and any(endswith("-portable.zip")) and
-            any(endswith("_aarch64.dmg")) and any(endswith("_x64.dmg")) and
+            any(endswith("_aarch64.dmg")) and
             any(endswith(".AppImage")) and any(endswith(".deb"))
           ' <<< "$assets"
           mkdir -p tmp/release

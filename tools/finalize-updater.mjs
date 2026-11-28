@@ -7,7 +7,6 @@ import { normalizeNotes } from "./release.mjs";
 const requiredPlatforms = [
   "windows-x86_64",
   "darwin-aarch64",
-  "darwin-x86_64",
   "linux-x86_64-appimage",
   "linux-x86_64-deb",
 ];
