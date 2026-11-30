@@ -2571,6 +2571,7 @@ dependencies = [
  "encoding_rs",
  "git2",
  "globset",
+ "litecode-cli",
  "log",
  "minisign-verify",
  "node-semver",
@@ -2602,6 +2603,14 @@ dependencies = [
  "windows",
  "windows-core",
  "zip 9.0.4",
+]
+
+[[package]]
+name = "litecode-cli"
+version = "0.1.0"
+dependencies = [
+ "sha2",
+ "windows",
 ]
 
 [[package]]

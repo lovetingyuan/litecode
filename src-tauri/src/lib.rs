@@ -85,6 +85,27 @@ pub fn run() {
     if let Some(code) = elevated_save::run_helper() {
         std::process::exit(code);
     }
+    #[cfg(not(windows))]
+    let initial_request = match litecode_cli::args::parse_args(
+        std::env::args_os().skip(1),
+        litecode_cli::args::WindowMode::Auto,
+    ) {
+        Ok(litecode_cli::args::Action::Help) => {
+            print!("{}", litecode_cli::help_text());
+            std::process::exit(0);
+        }
+        Ok(litecode_cli::args::Action::Version) => {
+            println!("{}", litecode_cli::VERSION);
+            std::process::exit(0);
+        }
+        Ok(litecode_cli::args::Action::Launch(request)) => {
+            request.has_explicit_targets().then_some(request)
+        }
+        Err(error) => {
+            eprintln!("litecode: {error}");
+            std::process::exit(1);
+        }
+    };
     let _telemetry = telemetry::init();
     logging::install_panic_hook();
     startup::mark("process-started", std::time::Instant::now());
@@ -97,7 +118,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .setup(|app| {
+        .setup(move |app| {
             app.manage(resource_usage::ResourceMonitor::default());
             let setup_started = std::time::Instant::now();
             startup::mark("setup-started", setup_started);
@@ -120,11 +141,15 @@ pub fn run() {
                 state.startup_warnings.lock_recover().push(warning.clone());
             }
             #[cfg(windows)]
-            if let Some(path) = app.state::<instance::Instance>().take_initial_open() {
+            let initial_request = app.state::<instance::Instance>().take_initial_request();
+            if let Some(request) = initial_request {
                 // Explicit opens must not restore or overwrite unrelated recovery sessions.
-                if let Err(error) = launch::open(app.handle(), &path) {
-                    let message = format!("Could not open {}: {}", path.display(), error.message);
+                if let Err(error) = launch::execute(app.handle(), request) {
+                    let message = format!("Could not open requested path: {}", error.message);
+                    #[cfg(windows)]
                     instance::show_error(&message);
+                    #[cfg(not(windows))]
+                    eprintln!("litecode: {message}");
                     return Err(std::io::Error::other(message).into());
                 }
                 startup::mark("setup-completed", setup_started);
@@ -192,7 +217,15 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Focused(true)) {
+                window
+                    .state::<state::AppState>()
+                    .mark_window_focused(window.label());
+            }
             if matches!(event, tauri::WindowEvent::Destroyed) {
+                window
+                    .state::<state::AppState>()
+                    .remove_window_focus(window.label());
                 window
                     .state::<resource_usage::ResourceMonitor>()
                     .close_window(window.label());

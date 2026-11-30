@@ -115,7 +115,7 @@ mod path_tests {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Bootstrap {
-    pub initial_open: Option<crate::launch::OpenTarget>,
+    pub initial_opens: Vec<crate::launch::LaunchOpen>,
     pub root: Option<String>,
     pub workspace_restricted: bool,
     pub documents: Vec<Mirror>,
@@ -231,8 +231,9 @@ pub async fn bootstrap(window: WebviewWindow) -> Result<Bootstrap> {
         let w = windows
             .get_mut(window.label())
             .ok_or_else(|| AppError::new("window", "Window is not initialized"))?;
+        w.launch_ready = true;
         let boot = Bootstrap {
-            initial_open: w.initial_open.take(),
+            initial_opens: std::mem::take(&mut w.pending_opens),
             root: root.as_deref().map(visible_path),
             workspace_restricted: w.workspace_restricted,
             documents: w.documents.values().cloned().collect(),
@@ -289,17 +290,19 @@ pub async fn new_window(window: WebviewWindow, state: State<'_, AppState>) -> Re
 pub(crate) fn create_empty_window(
     app: &tauri::AppHandle,
     state: &AppState,
-    initial_open: Option<crate::launch::OpenTarget>,
+    initial_open: Option<crate::launch::LaunchOpen>,
 ) -> Result<String> {
     let label = empty_window_label()?;
     let mut grants = std::collections::HashSet::new();
-    if let Some(target) = &initial_open {
-        grants.insert(fs::canonicalize(&target.path)?);
+    let mut pending_opens = Vec::new();
+    if let Some(target) = initial_open {
+        grants.extend(target.canonical_paths()?);
+        pending_opens.push(target);
     }
     state.windows.lock_recover().insert(
         label.clone(),
         WindowState {
-            initial_open,
+            pending_opens,
             grants,
             // New windows must not restore a previous window's recovery session.
             session: serde_json::json!({}),

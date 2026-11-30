@@ -109,11 +109,16 @@ export type QuickPick = {
   active?: string;
   items: { id: string; label: string; description?: string; run: () => unknown }[];
 };
-export type OpenTarget = { path: string; directory: boolean };
+export type OpenFileTarget = { path: string; line?: number; column?: number };
+export type LaunchOpen = {
+  folder?: string | null;
+  files: OpenFileTarget[];
+  reuseExisting: boolean;
+};
 export type WorkspaceOpenInfo = { path: string; trusted: boolean; alreadyOpen: boolean };
 export type WorkspaceTrustDecision = { root: string; trusted: boolean };
 export type Bootstrap = {
-  initialOpen?: OpenTarget | null;
+  initialOpens?: LaunchOpen[];
   workspaceRestricted?: boolean;
   root: string | null;
   documents: Mirror[];

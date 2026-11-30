@@ -81,7 +81,8 @@ impl Mirror {
 
 #[derive(Default)]
 pub struct WindowState {
-    pub initial_open: Option<crate::launch::OpenTarget>,
+    pub pending_opens: Vec<crate::launch::LaunchOpen>,
+    pub launch_ready: bool,
     pub root: Option<PathBuf>,
     pub workspace_restricted: bool,
     pub formatter_trust: HashSet<(Option<PathBuf>, PathBuf)>,
@@ -110,6 +111,7 @@ pub struct AppState {
     pub replacement_plans: crate::replacement::PlanningTasks,
     pub tool_lock: tokio::sync::Mutex<()>,
     pub windows: Mutex<HashMap<String, WindowState>>,
+    pub focused_windows: Mutex<Vec<String>>,
     // Shared for ordinary saves/backups; exclusive for multi-file mutations.
     pub disk_lock: RwLock<()>,
     pub(crate) disk_operations: Mutex<HashMap<String, Weak<Mutex<()>>>>,
@@ -166,6 +168,74 @@ pub fn recovery_path(path: &Path) -> Result<PathBuf> {
 }
 
 impl AppState {
+    pub fn mark_window_focused(&self, label: &str) {
+        let mut focused = self.focused_windows.lock_recover();
+        focused.retain(|existing| existing != label);
+        focused.push(label.to_string());
+    }
+
+    pub fn remove_window_focus(&self, label: &str) {
+        self.focused_windows
+            .lock_recover()
+            .retain(|existing| existing != label);
+    }
+
+    fn ordered_open_windows(&self, app: &tauri::AppHandle) -> Vec<String> {
+        use tauri::Manager;
+        let open = app.webview_windows();
+        let mut ordered = Vec::with_capacity(open.len());
+        for label in self.focused_windows.lock_recover().iter().rev() {
+            if open.contains_key(label) {
+                ordered.push(label.clone());
+            }
+        }
+        let mut remaining: Vec<String> = open
+            .keys()
+            .filter(|label| !ordered.contains(label))
+            .cloned()
+            .collect();
+        remaining.sort();
+        ordered.extend(remaining);
+        ordered
+    }
+
+    pub fn window_for_root(&self, app: &tauri::AppHandle, root: &Path) -> Option<String> {
+        let ordered = self.ordered_open_windows(app);
+        let windows = self.windows.lock_recover();
+        ordered.into_iter().find(|label| {
+            windows
+                .get(label)
+                .and_then(|w| w.root.as_deref())
+                .is_some_and(|w_root| w_root == root)
+        })
+    }
+
+    pub fn preferred_window(
+        &self,
+        app: &tauri::AppHandle,
+        matching_path: Option<&Path>,
+    ) -> Option<String> {
+        let ordered = self.ordered_open_windows(app);
+        if let Some(target_path) = matching_path {
+            let windows = self.windows.lock_recover();
+            let best = ordered
+                .iter()
+                .enumerate()
+                .filter_map(|(rank, label)| {
+                    let root = windows.get(label)?.root.as_deref()?;
+                    target_path
+                        .starts_with(root)
+                        .then_some((root.components().count(), std::cmp::Reverse(rank), label))
+                })
+                .max_by_key(|&(depth, rev_rank, _)| (depth, rev_rank))
+                .map(|(_, _, label)| label.clone());
+            if best.is_some() {
+                return best;
+            }
+        }
+        ordered.into_iter().next()
+    }
+
     pub fn cancel_git(&self, label: &str) {
         for (key, task) in self.git_tasks.lock_recover().iter() {
             if key.starts_with(&format!("{label}/")) {

@@ -29,6 +29,11 @@ export async function packagePortable(options = {}) {
     "An adjacent data directory enables portable mode. Keep this directory when upgrading.\n",
   );
   await writeFile(path.join(directory, "LiteCode.exe"), binary);
+  await mkdir(path.join(directory, "bin"), { recursive: true });
+  await copyFile(
+    path.join("src-tauri", "bin", "litecode.exe"),
+    path.join(directory, "bin", "litecode.exe"),
+  );
   await cp("src-tauri/tools", path.join(directory, "tools"), { recursive: true });
   await cp("docs", path.join(directory, "docs"), {
     recursive: true,

@@ -28,7 +28,7 @@ import {
 import { commands, execute, installKeys, openFolder } from "../core/commands";
 import { Explorer, refreshTree } from "./Explorer";
 import { handleWorkspaceChanges } from "../explorer/workspaceTree";
-import type { Bootstrap, Session, WorkspaceChanges } from "../types/types";
+import type { Bootstrap, LaunchOpen, Session, WorkspaceChanges } from "../types/types";
 import { SearchView } from "./SearchView";
 import { EditorLayoutView, WorkbenchLayout } from "./EditorGrid";
 import { WelcomePage } from "./WelcomePage";
@@ -125,21 +125,47 @@ function restoredSidebar(session: Partial<Session>) {
   return sidebar;
 }
 
-async function openInitialPath(entry: NonNullable<Bootstrap["initialOpen"]>) {
-  try {
-    if (entry.directory) {
-      await openFolder(false, entry.path, false);
-    } else {
-      await openPath(entry.path, { pinned: true });
+let launchReady = false;
+const bufferedLaunches: LaunchOpen[] = [];
+let launchQueue: Promise<void> = Promise.resolve();
+
+async function applyLaunchOpen(batch: LaunchOpen) {
+  if (batch.folder) {
+    try {
+      await openFolder(false, batch.folder, batch.reuseExisting);
+    } catch (error) {
+      notify(`Could not open ${batch.folder}: ${errorMessage(error)}`);
     }
-  } catch (error) {
-    notify(`Could not open ${entry.path}: ${errorMessage(error)}`);
   }
+  for (const file of batch.files) {
+    try {
+      await openPath(file.path, {
+        pinned: true,
+        ...(file.line ? { line: file.line, column: file.column ?? 1 } : {}),
+      });
+    } catch (error) {
+      notify(`Could not open ${file.path}: ${errorMessage(error)}`);
+    }
+  }
+}
+
+function enqueueLaunchOpen(batch: LaunchOpen) {
+  if (!launchReady) {
+    bufferedLaunches.push(batch);
+    return;
+  }
+  launchQueue = launchQueue.then(() => applyLaunchOpen(batch));
 }
 
 let startup: Promise<void> | undefined;
 function start() {
   startup ??= (async () => {
+    // Register the CLI launch listener before bootstrap marks the window launch-ready.
+    if (desktop) {
+      await listen<LaunchOpen>("launch-open", ({ payload }) => {
+        enqueueLaunchOpen(payload);
+      });
+    }
     // Recovery/settings I/O and editor service initialization are independent.
     const [, boot] = await Promise.all([
       startupStep("editor-initialized", initializeEditor),
@@ -200,9 +226,11 @@ function start() {
       await startupStep("explorer-refreshed", refreshTree);
     }
     await startupStep("documents-refreshed", refreshDocuments);
-    if (boot.initialOpen) {
-      await openInitialPath(boot.initialOpen);
+    launchReady = true;
+    for (const batch of [...(boot.initialOpens ?? []), ...bufferedLaunches.splice(0)]) {
+      enqueueLaunchOpen(batch);
     }
+    await launchQueue;
     if (desktop) {
       void recoverInterruptedReplacements().catch((error) => notify(errorMessage(error)));
     }

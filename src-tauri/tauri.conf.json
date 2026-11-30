@@ -5,9 +5,9 @@
   "identifier": "com.tingyuan.litecode",
   "build": {
     "removeUnusedCommands": true,
-    "beforeDevCommand": "npm run build:tools && npm run dev",
+    "beforeDevCommand": "npm run build:tools && npm run build:cli && npm run dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "npm run build:tools && npm run build",
+    "beforeBuildCommand": "npm run build:tools && npm run build:cli && npm run build",
     "frontendDist": "../dist"
   },
   "app": {

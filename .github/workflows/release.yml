@@ -92,7 +92,8 @@ jobs:
           npm run lint
           npm test -- --maxWorkers=2
           npm run build:tools
-          cargo test --locked --manifest-path src-tauri/Cargo.toml
+          npm run build:cli
+          cargo test --locked --workspace --manifest-path src-tauri/Cargo.toml
 
       - name: Disable updater packaging for manual builds
         if: github.event_name == 'workflow_dispatch'

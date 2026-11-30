@@ -19,7 +19,7 @@ In the age of AI coding, a lightweight editor still has a place. LiteCode keeps 
 - Git source control, diff views, staging, and commits.
 - Live Markdown preview, plus image, audio, and video previews.
 
-The Windows installer adds **Open with LiteCode** to the File Explorer menus for files, folders, and folder backgrounds. Each action opens a separate window. On Windows 11, select **Show more options** to find it. Uninstalling removes the menu; portable builds do not register it.
+The Windows installer adds **Open with LiteCode** to the File Explorer menus for files, folders, and folder backgrounds, and adds the `litecode` command to your user `PATH` (supporting files, folders, `-n`/`--new-window`, `-r`/`--reuse-window`, `-g`/`--goto <file:line[:col]>`, `-v`/`--version`, and `-h`/`--help`). Each context menu action opens a separate window. On Windows 11, select **Show more options** to find it. Uninstalling removes both the menu and the `PATH` entry; portable builds do not register them.
 
 ## Tech stack
 
