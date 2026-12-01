@@ -527,7 +527,15 @@ export async function selectNote(id: string) {
   requestAnimationFrame(() => focusNotepadEditor());
 }
 
-export async function createNote(options?: { title?: string; format?: string; content?: string }) {
+export async function createNote() {
+  const note = await createStoredNote();
+  if (useApp.getState().view === "notepad") {
+    startNoteRename(note.id);
+  }
+  return note;
+}
+
+async function createStoredNote(options?: { title: string; format: string; content: string }) {
   await ensureNotepadLoaded();
   const format = resolveFormat(options?.format ?? DEFAULT_NOTEPAD_FORMAT).id;
   if (desktop) {
@@ -547,7 +555,6 @@ export async function createNote(options?: { title?: string; format?: string; co
       };
     });
     ensureNotepadModel(created.note.id, created.note.format, created.content);
-    requestAnimationFrame(() => focusNotepadEditor());
     return created.note;
   }
   const data = readBrowserStore();
@@ -587,8 +594,11 @@ export async function createNote(options?: { title?: string; format?: string; co
     stats: computeTextStats(content),
   }));
   ensureNotepadModel(id, note.format, content);
-  requestAnimationFrame(() => focusNotepadEditor());
   return note;
+}
+
+export function startNoteRename(id: string) {
+  useNotepad.setState({ sidebarOpen: true, renamingId: id });
 }
 
 export async function renameNote(id: string, rawInput: string) {
@@ -597,7 +607,7 @@ export async function renameNote(id: string, rawInput: string) {
     return;
   }
   const parsed = parseTitleAndFormat(rawInput, note.format);
-  if (!parsed) {
+  if (!parsed || (parsed.title === note.title && parsed.format === note.format)) {
     return;
   }
   await updateNoteMeta(id, { title: parsed.title, format: parsed.format });
@@ -659,11 +669,13 @@ export async function duplicateNote(id: string) {
     return;
   }
   const content = await ensureNoteContentLoaded(id);
-  return createNote({
+  const duplicate = await createStoredNote({
     title: `${note.title} (Copy)`,
     format: note.format,
     content,
   });
+  requestAnimationFrame(focusNotepadEditor);
+  return duplicate;
 }
 
 export async function deleteNote(id: string) {
@@ -905,7 +917,7 @@ export function restoreNotepadViewState(id: string): monaco.editor.ICodeEditorVi
 }
 
 export function focusNotepadEditor() {
-  if (useApp.getState().view === "notepad") {
+  if (useApp.getState().view === "notepad" && !useNotepad.getState().renamingId) {
     editorInstance?.focus();
   }
 }
@@ -921,7 +933,9 @@ export function triggerNotepadFind(replace = false) {
 }
 
 export function toggleNotepadSidebar() {
-  useNotepad.setState((s) => ({ sidebarOpen: !s.sidebarOpen }));
+  useNotepad.setState((s) =>
+    s.sidebarOpen ? { sidebarOpen: false, renamingId: null } : { sidebarOpen: true },
+  );
 }
 
 export function toggleNotepadWordWrap() {

@@ -98,6 +98,52 @@ fn names(root: &Path, matches: &[SearchMatch]) -> Vec<String> {
 }
 
 #[tokio::test]
+async fn content_search_only_reports_text_files() {
+    let directory = fixture(&[
+        ("image.png", "needle"),
+        ("file.pdf", "needle"),
+        ("signature-only", "%PDF-1.7\nneedle\n"),
+        ("plain", "中文🙂needle\n"),
+        ("vector.svg", "<title>needle</title>"),
+    ]);
+    let root = directory.path();
+    let late_nul = format!("needle\n{}\0\nneedle\n", "padding\n".repeat(20_000));
+    fs::write(root.join("binary"), late_nul).unwrap();
+    let long_match = format!("needle{}\n\0\n", "a".repeat(MAX_EVENT_BYTES));
+    fs::write(root.join("binary-long-match"), long_match).unwrap();
+    let encoded = format!("{}🙂needle\n", "a".repeat(4094));
+    for (path, encoding) in [("utf16-le", "utf16le"), ("utf16-be", "utf16be")] {
+        fs::write(
+            root.join(path),
+            crate::files::encode(&encoded, encoding).unwrap(),
+        )
+        .unwrap();
+    }
+    let settings = crate::configuration::defaults();
+    let (matches, batch) = search(root, &query(""), &settings, &[], None)
+        .await
+        .unwrap();
+    assert_eq!(
+        names(root, &matches),
+        ["plain", "utf16-be", "utf16-le", "vector.svg"]
+    );
+    assert!(!batch.limited);
+    assert!(batch.errors.is_empty());
+
+    let mut q = query("gbk.txt");
+    q.encoding = Some("gbk".into());
+    fs::write(
+        root.join("gbk.txt"),
+        crate::files::encode("中文 needle", "gbk").unwrap(),
+    )
+    .unwrap();
+    let (matches, batch) = search(root, &q, &settings, &[], None).await.unwrap();
+    assert_eq!(names(root, &matches), ["gbk.txt"]);
+    assert_eq!(matches[0].preview, "中文 needle");
+    assert!(batch.errors.is_empty());
+}
+
+#[tokio::test]
 async fn excludes_and_nested_ignores_win_for_disk_and_dirty_open_files() {
     let directory = fixture(&[
         (".gitignore", "*.log\n!keep.log\n"),

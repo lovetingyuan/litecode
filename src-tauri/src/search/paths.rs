@@ -282,7 +282,7 @@ impl CandidateFiles {
         if task.cancelled.load(Ordering::Acquire) || self.done {
             return Ok(None);
         }
-        if let Some(mut bytes) = super::read_record(&mut self.reader, task, 0).await? {
+        if let Some(mut bytes) = super::read_record(&mut self.reader, task, 0, None).await? {
             if bytes.last() == Some(&0) {
                 bytes.pop();
             }

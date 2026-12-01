@@ -18,6 +18,7 @@ export type NotepadState = {
   notes: NoteMeta[];
   openTabs: string[];
   activeId: string | null;
+  renamingId: string | null;
   contents: Record<string, string | undefined>;
   sidebarOpen: boolean;
   sidebarWidth: number;
@@ -39,6 +40,7 @@ export const useNotepad = create<NotepadState>(() => ({
   notes: [],
   openTabs: [],
   activeId: null,
+  renamingId: null,
   contents: {},
   sidebarOpen: true,
   sidebarWidth: 230,
@@ -182,7 +184,8 @@ export function reconcileSnapshot(
   current: Pick<
     NotepadState,
     "openTabs" | "activeId" | "contents" | "markdownPreview" | "syntaxHighlight"
-  > & { sort?: NotepadSort },
+  > &
+    Partial<Pick<NotepadState, "sort" | "renamingId">>,
   snapshot: NotepadSnapshot,
   options: { adoptTabs?: boolean } = {},
 ): Pick<
@@ -190,6 +193,7 @@ export function reconcileSnapshot(
   | "notes"
   | "openTabs"
   | "activeId"
+  | "renamingId"
   | "revision"
   | "contents"
   | "markdownPreview"
@@ -223,6 +227,7 @@ export function reconcileSnapshot(
     notes: snapshot.notes,
     openTabs,
     activeId,
+    renamingId: current.renamingId && validIds.has(current.renamingId) ? current.renamingId : null,
     contents,
     markdownPreview,
     syntaxHighlight,

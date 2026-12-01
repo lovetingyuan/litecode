@@ -63,6 +63,16 @@ pub fn media_type(path: &Path) -> Option<(FileKind, &'static str)> {
     )
 }
 
+pub(super) const BINARY_SAMPLE_SIZE: usize = 8192;
+
+pub(super) fn has_binary_markers(sample: &[u8]) -> bool {
+    sample.starts_with(b"%PDF-")
+        || sample.starts_with(b"PK\x03\x04")
+        || sample.starts_with(b"\x7fELF")
+        || sample.starts_with(b"\x1f\x8b")
+        || sample.iter().any(|&b| b < 9 || (b > 13 && b < 32))
+}
+
 pub fn inspect(path: &Path) -> Result<FileInfo> {
     let metadata = fs::metadata(path)?;
     if !metadata.is_file() {
@@ -74,19 +84,14 @@ pub fn inspect(path: &Path) -> Result<FileInfo> {
         // Detect binary files before applying the text editor's size limits. UTF-16
         // BOMs must be checked before NULs, since valid UTF-16 contains NUL bytes.
         let mut sample = Vec::new();
-        File::open(path)?.take(8192).read_to_end(&mut sample)?;
+        File::open(path)?
+            .take(BINARY_SAMPLE_SIZE as u64)
+            .read_to_end(&mut sample)?;
         let utf16 = sample.starts_with(&[0xff, 0xfe]) || sample.starts_with(&[0xfe, 0xff]);
         let invalid_utf8 = std::str::from_utf8(&sample)
             .err()
             .is_some_and(|e| e.error_len().is_some());
-        let binary = !utf16
-            && (invalid_utf8
-                || sample.contains(&0)
-                || sample.starts_with(b"%PDF-")
-                || sample.starts_with(b"PK\x03\x04")
-                || sample.starts_with(b"\x7fELF")
-                || sample.starts_with(b"\x1f\x8b")
-                || sample.iter().any(|&b| b < 9 || (b > 13 && b < 32)));
+        let binary = !utf16 && (invalid_utf8 || has_binary_markers(&sample));
         if binary {
             FileKind::Binary
         } else {

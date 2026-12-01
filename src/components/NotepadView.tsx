@@ -22,6 +22,9 @@ export default function NotepadView() {
   useEffect(() => {
     void ensureNotepadLoaded().catch((error) => notify(errorMessage(error)));
     return () => {
+      if (useApp.getState().view !== "notepad") {
+        useNotepad.setState({ renamingId: null });
+      }
       void flushNotepadSaves();
     };
   }, []);

@@ -18,7 +18,7 @@ import { treeIcons } from "../explorer/treeIcons";
 import { themeToTreeStyles, type GitStatusEntry } from "@pierre/trees";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useApp, setApp, notify } from "../store/store";
-import { basename, scheduleBackup } from "../editor/documents";
+import { basename, normalize, scheduleBackup } from "../editor/documents";
 import { errorMessage } from "../core/bridge";
 import { openFolder } from "../core/commands";
 import { actionButtonClass, Icon, IconButton, FileIcon } from "./ui";
@@ -52,7 +52,13 @@ import {
 } from "../git/git";
 import { filesUnder, groupChanges, visibleRange, type ChangeGroup } from "../git/changes";
 import type { GitTab } from "../types/gitHistory";
-import type { GitChange, GitInfo, GitOperation, GitRepository } from "../types/types";
+import type {
+  GitChange,
+  GitDiffResource,
+  GitInfo,
+  GitOperation,
+  GitRepository,
+} from "../types/types";
 import sidebarScrollbarCSS from "../styles/sidebar-scrollbar.css?raw";
 
 const gitTabs: readonly [GitTab, string][] = [
@@ -914,6 +920,16 @@ function GitChangePanes({
   busy: boolean;
 }>) {
   const grouped = useMemo(() => groupChanges(repository.changes), [repository.changes]);
+  const activeDiff = useApp((state) => {
+    const active = state.groups.find((group) => group.id === state.activeGroup)?.active;
+    const diff = active ? state.docs[active]?.gitDiff : undefined;
+    return diff &&
+      diff.repository === repository.path &&
+      state.root &&
+      normalize(diff.workspace) === normalize(state.root)
+      ? diff
+      : undefined;
+  });
   const host = useRef<HTMLDivElement>(null);
   const layout = useRef<AllotmentHandle>(null);
   const weights = useRef<PaneWeights>({});
@@ -1008,6 +1024,7 @@ function GitChangePanes({
                 kind={pane.kind}
                 title={pane.title}
                 changes={grouped[pane.kind]}
+                activeDiff={activeDiff}
                 tree={tree}
                 busy={busy}
                 expanded={pane.expanded}
@@ -1036,6 +1053,7 @@ function GitChangeSection({
   kind,
   title,
   changes,
+  activeDiff,
   tree,
   busy,
   expanded,
@@ -1046,6 +1064,7 @@ function GitChangeSection({
   kind: ChangeGroup;
   title: string;
   changes: GitChange[];
+  activeDiff: GitDiffResource | undefined;
   tree: boolean;
   busy: boolean;
   expanded: boolean;
@@ -1053,6 +1072,10 @@ function GitChangeSection({
   onActionsChange: (kind: ChangeGroup, visible: boolean) => void;
 }>) {
   const staged = kind === "staged";
+  const activeDiffPath =
+    activeDiff?.staged === staged && activeDiff.conflicted === (kind === "conflicts")
+      ? activeDiff.path
+      : undefined;
   const run = (action: "stage" | "unstage" | "discard", files = changes) =>
     runGitOperation(
       repository.path,
@@ -1105,6 +1128,7 @@ function GitChangeSection({
             repository={repository.path}
             kind={kind}
             changes={changes}
+            activeDiffPath={activeDiffPath}
             busy={busy}
             run={run}
             onActionsChange={onActionsChange}
@@ -1114,6 +1138,7 @@ function GitChangeSection({
             repository={repository.path}
             kind={kind}
             changes={changes}
+            activeDiffPath={activeDiffPath}
             busy={busy}
             run={run}
           />
@@ -1126,6 +1151,7 @@ type ChangesProps = {
   repository: string;
   kind: ChangeGroup;
   changes: GitChange[];
+  activeDiffPath: string | undefined;
   busy: boolean;
   run: (action: "stage" | "unstage" | "discard", files?: GitChange[]) => Promise<unknown>;
 };
@@ -1135,7 +1161,7 @@ function FileActions({
   kind,
   busy,
   run,
-}: Omit<ChangesProps, "changes"> & { change: GitChange }) {
+}: Omit<ChangesProps, "changes" | "activeDiffPath"> & { change: GitChange }) {
   return (
     <div
       className="actions flex items-center gap-[2px] shrink-0 git-file-actions"
@@ -1165,11 +1191,11 @@ function FileActions({
   );
 }
 function GitChangesList(props: Readonly<ChangesProps>) {
-  const { changes, repository, kind } = props;
+  const { changes, repository, kind, activeDiffPath } = props;
   const host = useRef<HTMLDivElement>(null);
   const [scroll, setScroll] = useState(0);
   const [height, setHeight] = useState(260);
-  const [selected, setSelected] = useState(0);
+  const [cursorIndex, setCursorIndex] = useState(0);
   const range = visibleRange(changes.length, scroll, height);
   useEffect(() => {
     const element = host.current;
@@ -1181,7 +1207,7 @@ function GitChangesList(props: Readonly<ChangesProps>) {
     return () => observer.disconnect();
   }, []);
   useEffect(() => {
-    setSelected((index) => Math.min(index, changes.length - 1));
+    setCursorIndex((index) => Math.min(index, changes.length - 1));
   }, [changes.length]);
   return (
     <div
@@ -1190,7 +1216,7 @@ function GitChangesList(props: Readonly<ChangesProps>) {
       role="listbox"
       aria-label={`${kind} files`}
       tabIndex={0}
-      aria-activedescendant={`git-${kind}-row-${selected}`}
+      aria-activedescendant={`git-${kind}-row-${cursorIndex}`}
       onScroll={(e) => setScroll(e.currentTarget.scrollTop)}
       onKeyDown={(e) => {
         if (e.target !== e.currentTarget) {
@@ -1200,9 +1226,9 @@ function GitChangesList(props: Readonly<ChangesProps>) {
           e.preventDefault();
           const index = Math.max(
             0,
-            Math.min(changes.length - 1, selected + (e.key === "ArrowDown" ? 1 : -1)),
+            Math.min(changes.length - 1, cursorIndex + (e.key === "ArrowDown" ? 1 : -1)),
           );
-          setSelected(index);
+          setCursorIndex(index);
           const top = host.current?.scrollTop ?? 0;
           if (index * 26 < top) {
             host.current?.scrollTo({ top: index * 26 });
@@ -1210,9 +1236,9 @@ function GitChangesList(props: Readonly<ChangesProps>) {
             host.current?.scrollTo({ top: (index + 1) * 26 - height });
           }
         }
-        if (e.key === "Enter" && changes[selected]) {
+        if (e.key === "Enter" && changes[cursorIndex]) {
           e.preventDefault();
-          void openGitDiff(repository, changes[selected], kind === "staged", true).catch(report);
+          void openGitDiff(repository, changes[cursorIndex], kind === "staged", true).catch(report);
         }
       }}
     >
@@ -1237,15 +1263,16 @@ function GitChangesList(props: Readonly<ChangesProps>) {
             <div
               key={change.path}
               id={`git-${kind}-row-${index}`}
-              className={`git-file-row absolute left-0 right-0 flex items-center gap-[6px] h-[26px] cursor-pointer text-[13px] ${gitStyles["git-file-row"]}${selected === index ? " selected" : ""}`}
+              className={`git-file-row absolute left-0 right-0 flex items-center gap-[6px] h-[26px] cursor-pointer text-[13px] ${gitStyles["git-file-row"]}`}
               role="option"
-              aria-selected={selected === index}
+              aria-selected={change.path === activeDiffPath}
               aria-label={change.path}
               title={change.oldPath ? `${change.oldPath} → ${change.path}` : change.path}
+              data-keyboard-cursor={cursorIndex === index || undefined}
               data-git-path={change.path}
               style={{ top: index * 26 }}
               onClick={() => {
-                setSelected(index);
+                setCursorIndex(index);
                 host.current?.focus();
                 void openGitDiff(repository, change, kind === "staged").catch(report);
               }}
@@ -1281,7 +1308,7 @@ function GitChangesList(props: Readonly<ChangesProps>) {
 function GitChangesTree(
   props: ChangesProps & { onActionsChange: (kind: ChangeGroup, visible: boolean) => void },
 ) {
-  const { changes, repository, kind, run, busy, onActionsChange } = props;
+  const { changes, repository, kind, run, busy, activeDiffPath, onActionsChange } = props;
   const [selected, setSelected] = useState<string>("");
   const changeIndex = useMemo(() => new Map(changes.map((c) => [c.path, c])), [changes]);
   const latestIndex = useRef(changeIndex);
@@ -1299,8 +1326,51 @@ function GitChangesTree(
       const change = latestIndex.current.get(row.path);
       return change?.conflicted ? { text: "!", title: "Unmerged changes" } : null;
     },
-    unsafeCSS: sidebarScrollbarCSS,
+    unsafeCSS: `
+      ${sidebarScrollbarCSS}
+      /* Keep tree action selection visible while focused and let the current diff own the background on blur. */
+      :host(:not(:focus-within)) [data-item-selected="true"] {
+        --trees-selected-bg: transparent;
+        --trees-selected-fg: var(--trees-fg);
+      }
+      :host(:not(:focus-within)) [data-item-selected="true"]:hover {
+        --trees-selected-bg: var(--trees-bg-muted);
+      }
+    `,
   });
+  const highlightedPath =
+    activeDiffPath && changeIndex.has(activeDiffPath) ? activeDiffPath : undefined;
+  useLayoutEffect(() => {
+    if (!highlightedPath) {
+      return;
+    }
+    const style = document.createElement("style");
+    const row = `[data-type="item"][data-item-path="${CSS.escape(highlightedPath)}"]`;
+    // Style the matching virtual row without changing the tree selection used by file actions.
+    style.textContent = `
+      :host(:not(:focus-within)) ${row},
+      ${row}:not([data-item-selected="true"]) {
+        background-color: var(--lc-selection-inactive);
+        --truncate-marker-background-overlay-color: var(--lc-selection-inactive);
+      }
+    `;
+    const shadow = model.getFileTreeContainer()?.shadowRoot;
+    let mountFrame: number | undefined;
+    if (shadow) {
+      shadow.append(style);
+    } else {
+      // On first render the React wrapper can mount the shadow root after this effect.
+      mountFrame = requestAnimationFrame(() =>
+        model.getFileTreeContainer()?.shadowRoot?.append(style),
+      );
+    }
+    return () => {
+      if (mountFrame !== undefined) {
+        cancelAnimationFrame(mountFrame);
+      }
+      style.remove();
+    };
+  }, [model, highlightedPath]);
   const treePaths = useRef(changes.map((change) => change.path));
   useEffect(() => {
     const paths = changes.map((change) => change.path);

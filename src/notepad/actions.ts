@@ -1,20 +1,13 @@
 import { desktop, errorMessage } from "../core/bridge";
-import { ask, input } from "../components/dialog";
+import { ask } from "../components/dialog";
 import { notify } from "../store/store";
 import type { NoteMeta } from "../types/notepad";
 import { displayNoteName } from "./formats";
-import { deleteNote, ensureNoteContentLoaded, renameNote } from "./runtime";
+import { deleteNote, ensureNoteContentLoaded } from "./runtime";
 import { useNotepad } from "./state";
 
 export function runNotepadAction(operation: Promise<unknown>) {
   void operation.catch((error) => notify(errorMessage(error)));
-}
-
-export async function promptRenameNote(note: NoteMeta) {
-  const value = await input("Rename Note", displayNoteName(note.title, note.format));
-  if (value) {
-    await renameNote(note.id, value);
-  }
 }
 
 export async function confirmDeleteNote(note: NoteMeta) {

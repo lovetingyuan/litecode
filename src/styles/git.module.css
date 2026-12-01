@@ -154,7 +154,10 @@
 .git-file-row:hover {
   background: var(--lc-hover);
 }
-.git-changes-list:focus :global(.git-file-row):global(.selected) {
+.git-file-row[aria-selected="true"] {
+  background: var(--lc-selection-inactive);
+}
+.git-changes-list:focus .git-file-row[data-keyboard-cursor="true"] {
   background: var(--lc-selection);
 }
 .git-file-name:global(.deleted) {

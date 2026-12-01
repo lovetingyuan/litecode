@@ -16,6 +16,7 @@ import {
   importNotepadFile,
   reorderNotepadTab,
   selectNote,
+  startNoteRename,
   toggleNotepadMarkdownPreview,
   toggleNotepadSidebar,
   toggleNotepadSyntaxHighlight,
@@ -24,12 +25,7 @@ import {
   triggerNotepadFind,
 } from "../notepad/runtime";
 import { isSyntaxHighlightEnabled, useNotepad } from "../notepad/state";
-import {
-  confirmDeleteNote,
-  copyNoteContent,
-  promptRenameNote,
-  runNotepadAction,
-} from "../notepad/actions";
+import { confirmDeleteNote, copyNoteContent, runNotepadAction } from "../notepad/actions";
 import { useNotepadReorderDrag } from "../notepad/useNotepadReorderDrag";
 
 const TAB_DRAG_TYPE = "application/x-litecode-notepad-tab";
@@ -154,6 +150,7 @@ export function NotepadTabBar({ activeNote }: Readonly<{ activeNote: NoteMeta | 
           <Menu.Portal>
             <Menu.Positioner className="z-90" side="bottom" align="end">
               <Menu.Popup
+                finalFocus={() => !useNotepad.getState().renamingId}
                 className={`context-menu bg-editor text-foreground p-1 border border-strong rounded-[5px] min-w-[200px] z-[90] ${workbenchStyles["context-menu"]}`}
               >
                 <Menu.Item onClick={() => runNotepadAction(importNotepadFile())}>
@@ -174,7 +171,7 @@ export function NotepadTabBar({ activeNote }: Readonly<{ activeNote: NoteMeta | 
                 <Menu.Separator className="menu-separator" />
                 <Menu.Item
                   disabled={!activeNote}
-                  onClick={() => activeNote && runNotepadAction(promptRenameNote(activeNote))}
+                  onClick={() => activeNote && startNoteRename(activeNote.id)}
                 >
                   Rename Note…
                 </Menu.Item>
@@ -256,7 +253,7 @@ function NotepadTabItem({
             onDrop={onDrop}
             onDragEnd={onDragEnd}
             onClick={() => runNotepadAction(selectNote(id))}
-            onDoubleClick={() => runNotepadAction(promptRenameNote(note))}
+            onDoubleClick={() => startNoteRename(id)}
             onAuxClick={(event) => {
               if (event.button === 1) {
                 runNotepadAction(closeNotepadTab(id));
@@ -297,11 +294,10 @@ function NotepadTabItem({
       <ContextMenu.Portal>
         <ContextMenu.Positioner className="z-90">
           <ContextMenu.Popup
+            finalFocus={() => !useNotepad.getState().renamingId}
             className={`context-menu bg-editor text-foreground p-1 border border-strong rounded-[5px] min-w-[200px] z-[90] ${workbenchStyles["context-menu"]}`}
           >
-            <ContextMenu.Item onClick={() => runNotepadAction(promptRenameNote(note))}>
-              Rename…
-            </ContextMenu.Item>
+            <ContextMenu.Item onClick={() => startNoteRename(id)}>Rename…</ContextMenu.Item>
             <ContextMenu.Item onClick={() => runNotepadAction(togglePinNote(id))}>
               {note.pinned ? "Unpin" : "Pin to Top"}
             </ContextMenu.Item>
