@@ -178,7 +178,8 @@
   border-block: 1px solid var(--lc-warning-border);
 }
 .git-info {
-  padding: 7px 12px 20px;
+  --git-info-padding-inline: 12px;
+  padding: 7px var(--git-info-padding-inline) 20px;
 }
 .git-info-field {
   margin: 5px 0 14px;
@@ -214,6 +215,11 @@
   padding-inline: 0;
   background: transparent;
   justify-content: space-between;
+}
+.git-branch-row {
+  /* Extend the row background to the panel edges while keeping its content inset. */
+  margin-inline: calc(-1 * var(--git-info-padding-inline));
+  padding-inline: var(--git-info-padding-inline);
 }
 .git-branch-row:hover,
 .git-branch-row:focus-within {
