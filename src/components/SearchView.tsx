@@ -19,6 +19,7 @@ import {
   createSearchTab,
   folderSearchPattern,
   openMatch,
+  removeSearchMatches,
   replaceMatches,
   runSearch,
 } from "../search/search";
@@ -295,8 +296,7 @@ function SearchPanel({ id }: Readonly<{ id: string }>) {
     });
   }
   function removeRow(row: ResultRow) {
-    const removed = new Set(searchRowMatches(row));
-    patchSearch(id, { results: results.filter((match) => !removed.has(match)) });
+    removeSearchMatches(id, searchRowMatches(row));
   }
   async function replaceRows(matches: SearchMatch[], preview = false) {
     if (id !== primarySearchId || useApp.getState().replacementPhase) {

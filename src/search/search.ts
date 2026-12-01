@@ -16,9 +16,23 @@ import {
   normalize,
   patchDoc,
 } from "../editor/documents";
-import type { SearchMatch, DiskDocument, Query } from "../types/types";
+import type {
+  Doc,
+  SearchBatch,
+  SearchMatch,
+  DiskDocument,
+  Query,
+  SearchSession,
+} from "../types/types";
 import { isTextDocument } from "../utils/media";
 import { cancelReplacementPlan } from "./replacements";
+
+type LiveSearch = { query: Query; needsRefresh: boolean; dismissed: Set<string> };
+
+const liveSearches = new Map<string, LiveSearch>();
+const refreshDelay = 500;
+let lastSearchEdit = 0;
+let refreshTimer: ReturnType<typeof setTimeout> | undefined;
 
 export function focusSearch(showDetails = false) {
   setTimeout(
@@ -92,6 +106,7 @@ export function closeSearchTab(id: string) {
 
 function resetSearchTabs() {
   const query = searchSession(primarySearchId)!.query;
+  liveSearches.clear();
   for (const search of useApp.getState().searchSessions) {
     cancelSearch(search.id);
   }
@@ -101,9 +116,65 @@ function resetSearchTabs() {
   });
 }
 
+function pendingRefresh() {
+  const search = searchSession();
+  const live = search && liveSearches.get(search.id);
+  if (
+    search &&
+    live?.needsRefresh &&
+    live.query === search.query &&
+    !search.requestId &&
+    !useApp.getState().replacementPhase
+  ) {
+    return { id: search.id, live };
+  }
+}
+
+function scheduleRefresh() {
+  clearTimeout(refreshTimer);
+  if (pendingRefresh()) {
+    refreshTimer = setTimeout(
+      () => {
+        const pending = pendingRefresh();
+        if (pending) {
+          pending.live.needsRefresh = false;
+          void startSearch(pending.id, pending.live, true);
+        }
+      },
+      Math.max(0, lastSearchEdit + refreshDelay - Date.now()),
+    );
+  }
+}
+
+function editedSearchDocuments(docs: Record<string, Doc>, previous: Record<string, Doc>) {
+  return (
+    Object.values(docs).some((doc) => {
+      const before = previous[doc.id];
+      return before && before.version !== doc.version && isTextDocument(doc);
+    }) || Object.values(previous).some((doc) => !docs[doc.id] && doc.dirty && isTextDocument(doc))
+  );
+}
+
 useApp.subscribe((state, previous) => {
   if (state.root !== previous.root) {
     resetSearchTabs();
+    return;
+  }
+  if (
+    liveSearches.size &&
+    state.docs !== previous.docs &&
+    editedSearchDocuments(state.docs, previous.docs)
+  ) {
+    lastSearchEdit = Date.now();
+    for (const live of liveSearches.values()) {
+      live.needsRefresh = true;
+    }
+    scheduleRefresh();
+  } else if (
+    state.activeSearchId !== previous.activeSearchId ||
+    state.replacementPhase !== previous.replacementPhase
+  ) {
+    scheduleRefresh();
   }
 });
 
@@ -114,48 +185,113 @@ export async function runSearch(query?: Query, id = useApp.getState().activeSear
   }
   query ??= search.query;
   cancelSearch(id);
+  if (!query.text) {
+    patchSearch(id, { query, results: [], limited: false, searchErrors: [] });
+    return;
+  }
+  const live: LiveSearch = { query, needsRefresh: false, dismissed: new Set() };
+  liveSearches.set(id, live);
+  await startSearch(id, live);
+}
+
+function matchKey({ path, line, column, endLine, endColumn, matched }: SearchMatch) {
+  return JSON.stringify([normalize(path), line, column, endLine, endColumn, matched]);
+}
+
+export function removeSearchMatches(id: string, matches: SearchMatch[]) {
+  const search = searchSession(id);
+  if (!search) {
+    return;
+  }
+  const removed = new Set(matches);
+  const dismissed = liveSearches.get(id)?.dismissed;
+  for (const match of matches) {
+    dismissed?.add(matchKey(match));
+  }
+  patchSearch(id, { results: search.results.filter((match) => !removed.has(match)) });
+}
+
+function appendSearchResults(id: string, batch: SearchBatch) {
+  const search = searchSession(id)!;
+  return {
+    results: [...search.results, ...batch.matches],
+    limited: batch.limited,
+    searchErrors: [...search.searchErrors, ...batch.errors],
+  };
+}
+
+function collectRefreshedResults(live: LiveSearch) {
+  const matches: SearchMatch[] = [];
+  const errors: string[] = [];
+  return (batch: SearchBatch) => {
+    if (live.needsRefresh || batch.cancelled) {
+      return;
+    }
+    matches.push(...batch.matches);
+    errors.push(...batch.errors);
+    if (batch.done) {
+      return {
+        results: live.dismissed.size
+          ? matches.filter((match) => !live.dismissed.has(matchKey(match)))
+          : matches,
+        limited: batch.limited,
+        searchErrors: errors,
+      };
+    }
+  };
+}
+
+function publishSearchBatch(
+  id: string,
+  batch: SearchBatch,
+  results?: Pick<SearchSession, "results" | "limited" | "searchErrors">,
+) {
+  if (results || batch.done) {
+    patchSearch(id, {
+      ...results,
+      searching: !batch.done,
+      requestId: batch.done ? null : batch.requestId,
+    });
+  }
+  void call("search_ack", { requestId: batch.requestId, sequence: batch.sequence });
+  if (batch.done) {
+    scheduleRefresh();
+  }
+}
+
+async function startSearch(id: string, live: LiveSearch, refresh = false) {
+  const { query } = live;
   const requestId = crypto.randomUUID();
   const root = useApp.getState().root;
   let completed = false;
   const current = () =>
     useApp.getState().root === root && searchSession(id)?.requestId === requestId;
   patchSearch(id, {
-    ...(query !== search.query ? { query } : {}),
-    results: [],
-    searching: !!query.text,
-    requestId: query.text ? requestId : null,
-    limited: false,
-    searchErrors: [],
+    ...(refresh ? {} : { query, results: [], limited: false, searchErrors: [] }),
+    searching: true,
+    requestId,
   });
-  if (!query.text) {
-    return;
-  }
   try {
-    await checkpoint();
+    await checkpoint(refresh ? { waitForMoves: true } : undefined);
     if (!current()) {
       return;
     }
+    const receiveBatch = refresh
+      ? collectRefreshedResults(live)
+      : (batch: SearchBatch) => appendSearchResults(id, batch);
     const onBatch = channel((batch) => {
       if (!current() || batch.requestId !== requestId) {
         return;
       }
-      const s = searchSession(id)!;
       completed = batch.done;
-      patchSearch(id, {
-        results: [...s.results, ...batch.matches],
-        searching: !batch.done,
-        limited: batch.limited,
-        searchErrors: [...s.searchErrors, ...batch.errors],
-        requestId: batch.done ? null : requestId,
-      });
-      void call("search_ack", { requestId: batch.requestId, sequence: batch.sequence });
+      publishSearchBatch(id, batch, receiveBatch(batch));
     });
     await call("search_start", { requestId, query, onBatch });
     // Cancellation can reach Rust before search_start has registered the task.
     if (!completed && !current()) {
       void call("search_cancel", { requestId }).catch(() => {});
     }
-    if (useApp.getState().root === root && searchSession(id)?.query === query) {
+    if (!refresh && liveSearches.get(id) === live) {
       setApp((s) => ({
         searchHistory: [query.text, ...s.searchHistory.filter((q) => q !== query.text)].slice(
           0,
@@ -166,16 +302,19 @@ export async function runSearch(query?: Query, id = useApp.getState().activeSear
   } catch (e) {
     if (current()) {
       patchSearch(id, { searching: false, requestId: null, searchErrors: [errorMessage(e)] });
+      scheduleRefresh();
     }
   }
 }
 
 export function cancelSearch(id = useApp.getState().activeSearchId) {
+  liveSearches.delete(id);
   const requestId = searchSession(id)?.requestId;
   if (requestId) {
     void call("search_cancel", { requestId }).catch(() => {});
   }
   patchSearch(id, { requestId: null, searching: false });
+  scheduleRefresh();
 }
 
 export async function openMatch(match: SearchMatch, side = false, group?: string) {

@@ -53,16 +53,27 @@ import {
   createSearchTab,
   createSearchEditor,
   findInFolder,
+  removeSearchMatches,
   replaceMatches,
   runSearch,
 } from "../search/search";
 import { checkpoint, newDocument } from "../editor/documents";
-import { initialSearch, primarySearchId, searchSession, setApp, useApp } from "../store/store";
-import { defaultQuery, type SearchBatch, type SearchMatch } from "../types/types";
+import {
+  initialSearch,
+  patchSearch,
+  primarySearchId,
+  searchSession,
+  setApp,
+  useApp,
+} from "../store/store";
+import { defaultQuery, type Doc, type SearchBatch, type SearchMatch } from "../types/types";
 
 beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   vi.stubGlobal("window", { dispatchEvent: vi.fn() });
+  for (const { id } of useApp.getState().searchSessions) {
+    cancelSearch(id);
+  }
   setApp({
     root: null,
     docs: {},
@@ -111,6 +122,7 @@ it("groups dense Search Editor results once per file and preserves hit order", a
 function request(index = 0) {
   return x.call.mock.calls.filter(([command]) => command === "search_start")[index][1] as {
     requestId: string;
+    query: typeof defaultQuery;
     onBatch: (batch: SearchBatch) => void;
   };
 }
@@ -126,6 +138,100 @@ function emit(job: ReturnType<typeof request>, patch: Partial<SearchBatch> = {})
     ...patch,
   });
 }
+
+const openedDocument: Doc = {
+  id: "editor-a",
+  path: "a.txt",
+  name: "a.txt",
+  language: "plaintext",
+  version: 1,
+  dirty: false,
+  revision: null,
+  encoding: "utf8",
+  eol: "LF",
+};
+
+function updateEditor(doc: Doc, version = doc.version) {
+  setApp((state) => ({
+    docs: { ...state.docs, [doc.id]: { ...doc, version, dirty: version > 1 } },
+  }));
+}
+
+describe("Search refresh after edits", () => {
+  it("updates unsaved matches after completion, including when a new file matches an empty result", async () => {
+    const options = { ...query("a"), caseSensitive: true, include: "*.txt" };
+    await runSearch(options);
+    emit(request());
+    updateEditor(openedDocument);
+    updateEditor(openedDocument, 2);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(request(1).query).toBe(options);
+    expect(checkpoint).toHaveBeenLastCalledWith({ waitForMoves: true });
+    emit(request(1), { done: false, matches: [] });
+    expect(searchSession()?.results).toEqual([hit]);
+    emit(request(1), { sequence: 2, matches: [] });
+    expect(searchSession()?.results).toEqual([]);
+
+    const other = { ...openedDocument, id: "editor-b", path: "b.txt", name: "b.txt" };
+    updateEditor(other);
+    updateEditor(other, 2);
+    await vi.advanceTimersByTimeAsync(500);
+    const newHit = { ...hit, path: "b.txt", documentId: other.id, version: 2, line: 3, endLine: 3 };
+    emit(request(2), { matches: [newHit] });
+    expect(searchSession()?.results).toEqual([newHit]);
+  });
+
+  it("debounces edits and ignores an in-flight refresh after another edit or clear", async () => {
+    await runSearch(query("a"));
+    emit(request());
+    updateEditor(openedDocument);
+    updateEditor(openedDocument, 2);
+    await vi.advanceTimersByTimeAsync(250);
+    updateEditor(openedDocument, 3);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(x.call.mock.calls.filter(([command]) => command === "search_start")).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(200);
+
+    updateEditor(openedDocument, 4);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(x.call.mock.calls.filter(([command]) => command === "search_start")).toHaveLength(2);
+    emit(request(1), { matches: [] });
+    expect(searchSession()?.results).toEqual([hit]);
+    await vi.advanceTimersByTimeAsync(1);
+    const latest = request(2);
+    cancelSearch();
+    patchSearch(primarySearchId, { results: [] });
+    emit(latest);
+    updateEditor(openedDocument, 5);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(searchSession()?.results).toEqual([]);
+    expect(x.call.mock.calls.filter(([command]) => command === "search_start")).toHaveLength(3);
+  });
+
+  it("refreshes an inactive tab on activation and preserves history and removed matches", async () => {
+    const removed = { ...hit, path: "other.txt" };
+    await runSearch(query("primary"));
+    emit(request(), { matches: [hit, removed] });
+    removeSearchMatches(primarySearchId, [removed]);
+    const other = createSearchTab();
+    await runSearch(query("secondary"), other);
+    emit(request(1));
+    activateSearchTab(primarySearchId);
+    updateEditor(openedDocument);
+    updateEditor(openedDocument, 2);
+    await vi.advanceTimersByTimeAsync(500);
+    emit(request(2), { matches: [{ ...removed }, hit] });
+    expect(searchSession(primarySearchId)?.results).toEqual([hit]);
+    expect(x.call.mock.calls.filter(([command]) => command === "search_start")).toHaveLength(3);
+
+    activateSearchTab(other);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(request(3).query.text).toBe("secondary");
+    emit(request(3), { matches: [] });
+    expect(searchSession(other)?.results).toEqual([]);
+    expect(useApp.getState().searchHistory).toEqual(["secondary", "primary"]);
+  });
+});
 
 describe("Search sessions", () => {
   it.each([
