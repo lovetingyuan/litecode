@@ -1,5 +1,5 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { desktop, errorMessage } from "../core/bridge";
 import { notify } from "../store/store";
 import {
@@ -33,6 +33,12 @@ export function PackageLink({
 }
 
 export function PackageNameCopyButton({ name }: Readonly<{ name: string }>) {
+  const [copiedName, setCopiedName] = useState<string | null>(null);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const copied = copiedName === name;
+
+  useEffect(() => () => clearTimeout(timerRef.current), []);
+
   async function copyName() {
     try {
       if (desktop) {
@@ -40,7 +46,9 @@ export function PackageNameCopyButton({ name }: Readonly<{ name: string }>) {
       } else {
         await navigator.clipboard.writeText(name);
       }
-      notify(`Copied package name: ${name}`);
+      clearTimeout(timerRef.current);
+      setCopiedName(name);
+      timerRef.current = setTimeout(() => setCopiedName(null), 1500);
     } catch (error) {
       notify(`Could not copy package name: ${errorMessage(error)}`);
     }
@@ -48,9 +56,9 @@ export function PackageNameCopyButton({ name }: Readonly<{ name: string }>) {
 
   return (
     <IconButton
-      icon="copy"
-      label={`Copy package name ${name}`}
-      className="align-middle"
+      icon={copied ? "check" : "copy"}
+      label={copied ? `Copied ${name}` : `Copy package name ${name}`}
+      className={`align-middle ${copied ? "text-git-added" : ""}`}
       onClick={() => void copyName()}
     />
   );

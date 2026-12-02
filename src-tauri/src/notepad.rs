@@ -982,6 +982,144 @@ pub async fn notepad_export_file(window: WebviewWindow, id: String) -> Result<Op
     .map(Some)
 }
 
+fn normalize_image_extension(raw: Option<&str>) -> String {
+    let cleaned = raw
+        .unwrap_or("png")
+        .trim()
+        .trim_start_matches('.')
+        .to_ascii_lowercase();
+    if !cleaned.is_empty()
+        && cleaned.len() <= 16
+        && cleaned.chars().all(|c| c.is_ascii_alphanumeric())
+    {
+        cleaned
+    } else {
+        "png".to_string()
+    }
+}
+
+fn sanitize_image_filename(raw: &str, fallback_ext: &str) -> String {
+    // Strip path separators from any platform before extracting the final filename segment.
+    let segment = raw.rsplit(['/', '\\']).next().unwrap_or("");
+    let safe: String = segment
+        .chars()
+        .map(|c| match c {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
+            c if c.is_control() => '_',
+            c => c,
+        })
+        .collect();
+    let trimmed = safe.trim().trim_matches('.');
+    let name = if trimmed.is_empty() {
+        "pasted-image"
+    } else {
+        trimmed
+    };
+    let has_valid_ext = Path::new(name)
+        .extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|ext| {
+            !ext.is_empty() && ext.len() <= 16 && ext.chars().all(|c| c.is_ascii_alphanumeric())
+        });
+    if has_valid_ext {
+        name.to_string()
+    } else {
+        format!("{name}.{fallback_ext}")
+    }
+}
+
+fn image_filter_for_extension(ext: &str) -> (&'static str, &'static [&'static str]) {
+    match ext.to_ascii_lowercase().as_str() {
+        "png" => ("PNG Image", &["png"]),
+        "jpg" | "jpeg" | "jpe" => ("JPEG Image", &["jpg", "jpeg"]),
+        "webp" => ("WebP Image", &["webp"]),
+        "gif" => ("GIF Image", &["gif"]),
+        "bmp" => ("BMP Image", &["bmp"]),
+        "svg" => ("SVG Image", &["svg"]),
+        "avif" => ("AVIF Image", &["avif"]),
+        "ico" => ("ICO Image", &["ico"]),
+        "tif" | "tiff" => ("TIFF Image", &["tif", "tiff"]),
+        _ => (
+            "Image Files",
+            &["png", "jpg", "jpeg", "webp", "gif", "bmp", "svg", "avif", "ico"],
+        ),
+    }
+}
+
+#[tauri::command]
+pub async fn notepad_save_image(
+    window: WebviewWindow,
+    request: tauri::ipc::Request<'_>,
+) -> Result<Option<String>> {
+    let bytes = match request.body() {
+        tauri::ipc::InvokeBody::Raw(raw) => raw.clone(),
+        tauri::ipc::InvokeBody::Json(_) => {
+            return Err(AppError::new("notepad", "Expected raw binary image data."));
+        }
+    };
+    if bytes.is_empty() {
+        return Err(AppError::new("notepad", "Image data is empty."));
+    }
+    if bytes.len() > files::MAX_FILE as usize {
+        return Err(AppError::new(
+            "fileTooLarge",
+            "Image exceeds the maximum file size limit.",
+        ));
+    }
+    let fallback_ext = normalize_image_extension(
+        request
+            .headers()
+            .get("x-image-ext")
+            .and_then(|v| v.to_str().ok()),
+    );
+    let raw_name = request
+        .headers()
+        .get("x-file-name")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| {
+            percent_encoding::percent_decode_str(s)
+                .decode_utf8_lossy()
+                .into_owned()
+        })
+        .unwrap_or_default();
+    let default_name = sanitize_image_filename(&raw_name, &fallback_ext);
+    let dialog_ext = Path::new(&default_name)
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or(&fallback_ext)
+        .to_string();
+    let (filter_name, filter_exts) = image_filter_for_extension(&dialog_ext);
+
+    let app = window.app_handle().clone();
+    let picker_window = window.clone();
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .set_parent(&picker_window)
+            .set_file_name(&default_name)
+            .add_filter(filter_name, filter_exts)
+            .add_filter("All Files", &["*"])
+            .blocking_save_file()
+    })
+    .await
+    .map_err(|e| AppError::new("dialog", e.to_string()))?;
+    let Some(file_path) = picked else {
+        return Ok(None);
+    };
+    let path = file_path
+        .into_path()
+        .map_err(|e| AppError::new("path", e.to_string()))?;
+    tauri::async_runtime::spawn_blocking(move || -> Result<String> {
+        files::atomic_write(&path, &bytes)?;
+        Ok(crate::tools::process_path(&path)
+            .to_string_lossy()
+            .into_owned())
+    })
+    .await
+    .map_err(|e| AppError::new("task", e.to_string()))?
+    .map(Some)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1113,5 +1251,26 @@ mod tests {
             .unwrap();
         assert_eq!(sorted.sort, "title");
         assert_eq!(Service::default().load(dir.path()).unwrap().snapshot.sort, "title");
+    }
+
+    #[test]
+    fn sanitizes_pasted_image_filenames_and_extensions() {
+        assert_eq!(
+            sanitize_image_filename("screenshot.png", "png"),
+            "screenshot.png"
+        );
+        assert_eq!(
+            sanitize_image_filename("../../evil:name?.jpg", "png"),
+            "evil_name_.jpg"
+        );
+        assert_eq!(
+            sanitize_image_filename("C:\\Users\\demo\\截图 01", "webp"),
+            "截图 01.webp"
+        );
+        assert_eq!(sanitize_image_filename("   ...  ", "png"), "pasted-image.png");
+        assert_eq!(normalize_image_extension(Some(".JPEG")), "jpeg");
+        assert_eq!(normalize_image_extension(Some("../bad")), "png");
+        assert_eq!(image_filter_for_extension("jpeg").0, "JPEG Image");
+        assert_eq!(image_filter_for_extension("png").1, &["png"]);
     }
 }

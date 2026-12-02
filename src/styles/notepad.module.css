@@ -151,3 +151,33 @@
 .notepad-empty button:hover {
   background: var(--lc-button-hover);
 }
+
+/* Override shared modal-panel sizing and title margin for a full image preview header/footer layout. */
+.notepad-image-modal {
+  width: min(920px, 90vw);
+  height: min(720px, 88vh);
+  max-width: 90vw;
+  max-height: 88vh;
+  padding: 0;
+}
+
+.notepad-image-modal h2 {
+  margin: 0;
+}
+
+.notepad-image-stage img {
+  flex-shrink: 0;
+  object-fit: contain;
+  background: repeating-conic-gradient(var(--lc-code-background) 0% 25%, transparent 0% 50%) 0
+    0 / 16px 16px;
+  user-select: none;
+}
+
+.notepad-image-sized {
+  max-width: none;
+  max-height: none;
+}
+
+.notepad-image-pixelated {
+  image-rendering: pixelated;
+}

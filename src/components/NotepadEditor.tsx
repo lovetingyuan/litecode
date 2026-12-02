@@ -1,22 +1,23 @@
 import notepadStyles from "../styles/notepad.module.css";
 import workbenchStyles from "../styles/workbench.module.css";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState, type ClipboardEvent } from "react";
 import { Menu } from "@base-ui/react/menu";
 import { monaco } from "../editor/monaco";
-import { editorFontOptions } from "../editor/font";
-import { settingValue } from "../utils/settings";
-import { useApp } from "../store/store";
+import { notify, useApp } from "../store/store";
 import {
   computeTextStats,
   displayNoteName,
   NOTEPAD_FORMATS,
   resolveFormat,
 } from "../notepad/formats";
+import { notepadEditorOptions } from "../notepad/editorOptions";
+import { extractPastedImage, MAX_PASTED_IMAGE_BYTES } from "../notepad/pastedImage";
 import {
   changeNoteFormat,
   createNote,
   ensureNoteContentLoaded,
   ensureNotepadModel,
+  focusNotepadEditor,
   registerNotepadEditor,
   restoreNotepadViewState,
   saveNotepadViewState,
@@ -24,46 +25,11 @@ import {
 } from "../notepad/runtime";
 import { isSyntaxHighlightEnabled, useNotepad } from "../notepad/state";
 import { runNotepadAction } from "../notepad/actions";
+import type { PastedImage } from "../types/notepad";
 import { NotepadTabBar } from "./NotepadTabBar";
 import { NotepadMarkdownPreview } from "./NotepadMarkdownPreview";
+import { NotepadImageModal } from "./NotepadImageModal";
 import { Icon } from "./ui";
-
-function notepadEditorOptions(
-  settings: Record<string, unknown>,
-  wordWrap: boolean,
-  syntaxHighlight: boolean,
-): monaco.editor.IStandaloneEditorConstructionOptions {
-  const fontSize = settingValue(settings, "editor.fontSize");
-  const lineHeight = settingValue(settings, "editor.lineHeight");
-  const fontWeight = settingValue(settings, "editor.fontWeight");
-  return {
-    theme: "dark-modern",
-    ...editorFontOptions(settings),
-    fontSize: typeof fontSize === "number" ? fontSize : 14,
-    lineHeight: typeof lineHeight === "number" ? lineHeight : 22,
-    fontWeight:
-      typeof fontWeight === "string" || typeof fontWeight === "number" ? String(fontWeight) : "400",
-    wordWrap: wordWrap ? "on" : "off",
-    copyWithSyntaxHighlighting: syntaxHighlight,
-    bracketPairColorization: { enabled: syntaxHighlight },
-    colorDecorators: syntaxHighlight,
-    minimap: { enabled: false },
-    lineNumbers: "on",
-    lineNumbersMinChars: 3,
-    folding: true,
-    renderLineHighlight: "line",
-    smoothScrolling: true,
-    scrollBeyondLastLine: false,
-    padding: { top: 10, bottom: 10 },
-    automaticLayout: true,
-    fixedOverflowWidgets: true,
-    unicodeHighlight: { ambiguousCharacters: false },
-    quickSuggestions: false,
-    suggestOnTriggerCharacters: false,
-    parameterHints: { enabled: false },
-    hover: { enabled: "off" },
-  };
-}
 
 export function NotepadEditor() {
   const notes = useNotepad((s) => s.notes);
@@ -79,6 +45,7 @@ export function NotepadEditor() {
   const previewing = useNotepad((s) => (s.activeId ? !!s.markdownPreview[s.activeId] : false));
   const settings = useApp((s) => s.settings);
 
+  const [pastedImage, setPastedImage] = useState<PastedImage | null>(null);
   const hostRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
   const previousIdRef = useRef<string | null>(null);
@@ -86,6 +53,26 @@ export function NotepadEditor() {
   const activeNote = activeId ? notes.find((n) => n.id === activeId) : undefined;
   const activeText = activeId ? (contents[activeId] ?? "") : "";
   const showPreview = !!activeNote && activeNote.format === "md" && previewing;
+
+  function handleEditorPasteCapture(event: ClipboardEvent<HTMLDivElement>) {
+    if (!activeNote) {
+      return;
+    }
+    if (event.target instanceof Element && event.target.closest(".find-widget")) {
+      return;
+    }
+    const image = extractPastedImage(event.clipboardData);
+    if (!image) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    if (image.size > MAX_PASTED_IMAGE_BYTES) {
+      notify("Pasted image exceeds the 100 MB size limit.");
+      return;
+    }
+    setPastedImage(image);
+  }
 
   useEffect(() => {
     if (!hostRef.current) {
@@ -198,7 +185,10 @@ export function NotepadEditor() {
     <div className="notepad-editor-pane flex flex-col flex-1 min-w-0 min-h-0 h-full bg-editor overflow-hidden">
       <NotepadTabBar activeNote={activeNote} />
 
-      <div className="relative flex-1 flex min-w-0 min-h-0 overflow-hidden">
+      <div
+        className="relative flex-1 flex min-w-0 min-h-0 overflow-hidden"
+        onPasteCapture={handleEditorPasteCapture}
+      >
         <div
           ref={hostRef}
           className={`flex-1 min-w-0 min-h-0 ${!activeNote || showPreview ? "hidden" : ""}`}
@@ -291,6 +281,13 @@ export function NotepadEditor() {
           </div>
         </div>
       )}
+      <NotepadImageModal
+        image={pastedImage}
+        onClose={() => {
+          setPastedImage(null);
+          requestAnimationFrame(focusNotepadEditor);
+        }}
+      />
     </div>
   );
 }

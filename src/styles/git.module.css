@@ -57,29 +57,9 @@
 .git-view :global(.action-button):global(.primary):hover:not(:disabled) {
   background: var(--lc-button-hover);
 }
-.git-sync-actions :global(.action-button) {
-  display: inline-grid;
-}
-.git-sync-actions :global(.action-button) > span {
-  grid-area: 1 / 1;
-}
+/* Keep the active sync button at full opacity so the running action stands out from disabled peers. */
 .git-sync-actions :global(.action-button)[aria-busy="true"] {
   opacity: 1;
-}
-.git-sync-actions :global(.action-button)[aria-busy="true"] :global(.git-sync-label),
-.git-sync-actions :global(.action-button)[data-success="true"] :global(.git-sync-label) {
-  visibility: hidden;
-}
-.git-sync-actions :global(.git-sync-success) {
-  color: var(--lc-git-added);
-  place-self: center;
-}
-.git-sync-actions :global(.spinner) {
-  width: 12px;
-  height: 12px;
-  place-self: center;
-  border-color: currentColor;
-  border-right-color: transparent;
 }
 .git-view :global(#git-panel-changes) {
   display: flex;
@@ -111,12 +91,6 @@
 }
 .git-commit-dialog :global(.modal-actions) {
   margin-top: 8px;
-}
-.git-commit-dialog :global(.modal-actions) button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
 }
 .git-commit-dialog button:disabled {
   opacity: 0.45;

@@ -2,7 +2,7 @@ import workbenchStyles from "../styles/workbench.module.css";
 import { create } from "zustand";
 import { useRef } from "react";
 import { Dialog } from "@base-ui/react/dialog";
-import { Icon, IconButton } from "./ui";
+import { Icon, IconButton, LoadingButton } from "./ui";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { notify } from "../store/store";
 import { errorMessage } from "../core/bridge";
@@ -243,7 +243,7 @@ export function DialogHost() {
               className={`modal-actions flex justify-end gap-2 mt-6 ${workbenchStyles["modal-actions"]}`}
             >
               {request?.choices.map((choice, i) => (
-                <button
+                <LoadingButton
                   ref={choice === request.defaultChoice ? defaultButton : undefined}
                   autoFocus={
                     request.defaultChoice
@@ -256,6 +256,8 @@ export function DialogHost() {
                       : ""
                   }
                   key={choice}
+                  loading={request.working === choice && !!request.action}
+                  loadingLabel={request.action?.label}
                   disabled={
                     !!request.working ||
                     (choice === submitChoice && submitDisabled) ||
@@ -265,19 +267,11 @@ export function DialogHost() {
                         ? choice === request.action.choice
                         : request.action.choice.includes(choice)))
                   }
-                  aria-busy={request.working === choice || undefined}
                   type={choice === submitChoice ? "submit" : "button"}
                   onClick={choice === submitChoice ? undefined : () => request.resolve(choice)}
                 >
-                  {request.working === choice && request.action ? (
-                    <span className="inline-flex items-center gap-2">
-                      <Icon name="loading" className="animate-spin" />
-                      {request.action.label}
-                    </span>
-                  ) : (
-                    choice
-                  )}
-                </button>
+                  {choice}
+                </LoadingButton>
               ))}
             </div>
           </form>

@@ -5,20 +5,17 @@ import { lazy, Suspense, useRef, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { installUpdate, updateLocked, useUpdates } from "../core/updates";
 import { errorMessage } from "../core/bridge";
-import { actionButtonClass, Icon } from "./ui";
+import { actionButtonClass, Icon, LoadingButton } from "./ui";
 
 const UpdateReleaseNotes = lazy(() => import("./UpdateReleaseNotes"));
-function installLabel(phase: string, portable: boolean, busy: boolean) {
+function installLoadingLabel(phase: string) {
   if (phase === "checking") {
     return "Checking…";
   }
   if (phase === "downloading") {
     return "Downloading…";
   }
-  if (busy) {
-    return "Installing…";
-  }
-  return portable ? "Open Release Downloads" : "Download and Install";
+  return "Installing…";
 }
 
 export function UpdateButton() {
@@ -148,14 +145,14 @@ export function UpdateDialog() {
               ))}
             <div className="flex justify-end flex-wrap gap-2 mt-5">
               {s.version && (
-                <button
+                <LoadingButton
                   className={`${actionButtonClass} primary bg-focus text-foreground-strong rounded-[2px] py-[5px] px-[14px] ${workbenchStyles["primary"]}`}
-                  disabled={busy}
+                  loading={busy}
+                  loadingLabel={installLoadingLabel(s.phase)}
                   onClick={() => (s.portable ? openLink(releaseUrl) : void install())}
                 >
-                  {busy && <Icon name="loading" className="animate-spin" />}
-                  {installLabel(s.phase, s.portable, busy)}
-                </button>
+                  {s.portable ? "Open Release Downloads" : "Download and Install"}
+                </LoadingButton>
               )}
               <Dialog.Close className={actionButtonClass} disabled={busy}>
                 Close

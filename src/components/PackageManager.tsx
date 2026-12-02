@@ -6,7 +6,7 @@ import { updateArguments } from "../packages/manifest";
 import { usePackageManager } from "../packages/usePackageManager";
 import type { PackageDependency } from "../types/packages";
 import type { Doc } from "../types/types";
-import { actionButtonClass, Icon } from "./ui";
+import { actionButtonClass, Icon, LoadingButton } from "./ui";
 import { PackageDependencies, PackageNameCopyButton } from "./PackageDependencies";
 
 export function PackageManager({ doc }: Readonly<{ doc: Doc }>) {
@@ -56,16 +56,15 @@ export function PackageManager({ doc }: Readonly<{ doc: Doc }>) {
             )}
           </div>
           <div className="flex gap-2">
-            <button
-              type="button"
+            <LoadingButton
               className={`${actionButtonClass} compact`}
+              icon="refresh"
+              loading={loading}
+              disabled={busy}
               onClick={refresh}
-              disabled={busy || loading}
-              aria-busy={loading}
             >
-              <Icon name="refresh" className={loading ? "inline-block animate-spin" : ""} />
               Refresh
-            </button>
+            </LoadingButton>
           </div>
         </header>
         {error && (

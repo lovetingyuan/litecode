@@ -345,6 +345,7 @@ pub fn run() {
             notepad::notepad_set_sort,
             notepad::notepad_import_file,
             notepad::notepad_export_file,
+            notepad::notepad_save_image,
             tools::tool_status,
             tools::format_document,
             formatter_trust::trust_formatter,

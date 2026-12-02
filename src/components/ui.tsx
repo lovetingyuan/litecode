@@ -2,7 +2,7 @@ import workbenchStyles from "../styles/workbench.module.css";
 import fileIconStyles from "./FileIcon.module.css";
 import { createFileTreeIconResolver, getBuiltInSpriteSheet } from "@pierre/trees";
 import { treeIcons } from "../explorer/treeIcons";
-import type { ButtonHTMLAttributes } from "react";
+import type { ButtonHTMLAttributes, ReactNode, Ref } from "react";
 
 const fileIconResolver = createFileTreeIconResolver(treeIcons);
 // Only bundled SVG definitions are injected; file paths are never used as markup.
@@ -65,6 +65,78 @@ export function IconButton({
       aria-label={label}
     >
       <Icon name={icon} />
+    </button>
+  );
+}
+
+type LoadingButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
+  ref?: Ref<HTMLButtonElement>;
+  loading?: boolean;
+  loadingLabel?: ReactNode;
+  icon?: string;
+  loadingDisplay?: "inline" | "overlay";
+  overlayContent?: ReactNode;
+};
+
+export function LoadingButton({
+  ref,
+  type = "button",
+  className = "",
+  loading = false,
+  loadingLabel,
+  icon,
+  loadingDisplay = "inline",
+  overlayContent,
+  disabled,
+  children,
+  ...props
+}: LoadingButtonProps) {
+  const overlay = loadingDisplay === "overlay";
+  const showOverlay = overlay && (loading || overlayContent != null);
+  const classes = [
+    "inline-flex items-center justify-center gap-[6px]",
+    overlay ? "relative" : "",
+    className,
+  ]
+    .filter(Boolean)
+    .join(" ");
+  const leadingIcon = loading ? (
+    <Icon name="loading" className="animate-spin" />
+  ) : (
+    icon && <Icon name={icon} />
+  );
+  const label = loading && loadingLabel !== undefined ? loadingLabel : children;
+  const overlayNode = loading ? <Icon name="loading" className="animate-spin" /> : overlayContent;
+
+  return (
+    <button
+      ref={ref}
+      type={type}
+      className={classes}
+      disabled={disabled || loading}
+      aria-busy={loading || undefined}
+      {...props}
+    >
+      {overlay ? (
+        <>
+          <span
+            className={`inline-flex items-center justify-center gap-[6px]${showOverlay ? " opacity-0" : ""}`}
+          >
+            {icon && <Icon name={icon} />}
+            {children}
+          </span>
+          {showOverlay && (
+            <span className="absolute inset-0 inline-flex items-center justify-center pointer-events-none">
+              {overlayNode}
+            </span>
+          )}
+        </>
+      ) : (
+        <>
+          {leadingIcon}
+          {label}
+        </>
+      )}
     </button>
   );
 }

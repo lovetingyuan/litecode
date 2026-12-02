@@ -73,3 +73,12 @@ export type NotepadStats = {
   words: number;
   chars: number;
 };
+
+export type PastedImage = {
+  file: File;
+  mimeType: string;
+  extension: string;
+  formatLabel: string;
+  defaultFileName: string;
+  size: number;
+};

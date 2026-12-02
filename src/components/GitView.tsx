@@ -21,7 +21,7 @@ import { useApp, setApp, notify } from "../store/store";
 import { basename, normalize, scheduleBackup } from "../editor/documents";
 import { errorMessage } from "../core/bridge";
 import { openFolder } from "../core/commands";
-import { actionButtonClass, Icon, IconButton, FileIcon } from "./ui";
+import { actionButtonClass, Icon, IconButton, FileIcon, LoadingButton } from "./ui";
 import { GitCommitDialog } from "./GitCommitDialog";
 import { GitHistoryPanel } from "./GitHistoryPanel";
 import { PaneLayout } from "./EditorGrid";
@@ -71,6 +71,13 @@ const groups: [ChangeGroup, string][] = [
   ["staged", "Staged Changes"],
   ["changes", "Changes"],
   ["untracked", "Untracked Files"],
+];
+type GitSyncKind = "fetch" | "pull" | "pullRebase" | "push";
+const syncActions: readonly [GitSyncKind, string, boolean][] = [
+  ["fetch", "Fetch", false],
+  ["pull", "Pull", true],
+  ["pullRebase", "Pull (Rebase)", true],
+  ["push", "Push", true],
 ];
 const report = (error: unknown) => notify(errorMessage(error));
 
@@ -331,7 +338,7 @@ export function GitView() {
     });
   }
   async function chooseSyncRequest(
-    kind: "fetch" | "pull" | "pullRebase" | "push",
+    kind: GitSyncKind,
     info: GitInfo,
     valid: () => boolean,
   ): Promise<GitOperation | null> {
@@ -390,7 +397,7 @@ export function GitView() {
     setSyncSuccess(kind);
     syncSuccessTimer.current = setTimeout(() => setSyncSuccess(null), 1500);
   }
-  async function sync(kind: "fetch" | "pull" | "pullRebase" | "push") {
+  async function sync(kind: GitSyncKind) {
     if (!repository || !currentInfo || busy || syncWorking.current) {
       return;
     }
@@ -596,80 +603,29 @@ export function GitView() {
               className={`git-sync-actions flex flex-wrap gap-[5px] ${gitStyles["git-sync-actions"]}`}
               aria-label="Git remote actions"
             >
-              <button
-                className={`${actionButtonClass} compact`}
-                aria-label="Fetch"
-                data-success={syncSuccess === "fetch"}
-                aria-busy={syncBusy === "fetch"}
-                disabled={!!syncBusy || !currentInfo}
-                onClick={() => void sync("fetch").catch(report)}
-              >
-                <span className="git-sync-label">Fetch</span>
-                {syncSuccess === "fetch" && <Icon name="check" className="git-sync-success" />}
-                {syncBusy === "fetch" && (
-                  <span
-                    className={`spinner w-5 h-5 border-[2px] border-button-secondary rounded-full ${workbenchStyles["spinner"]}`}
-                    aria-hidden="true"
-                  />
-                )}
-              </button>
-              <button
-                className={`${actionButtonClass} compact`}
-                aria-label="Pull"
-                data-success={syncSuccess === "pull"}
-                aria-busy={syncBusy === "pull"}
-                disabled={
-                  !!syncBusy || !currentInfo || repository.detached || !!repository.operation
-                }
-                onClick={() => void sync("pull").catch(report)}
-              >
-                <span className="git-sync-label">Pull</span>
-                {syncSuccess === "pull" && <Icon name="check" className="git-sync-success" />}
-                {syncBusy === "pull" && (
-                  <span
-                    className={`spinner w-5 h-5 border-[2px] border-button-secondary rounded-full ${workbenchStyles["spinner"]}`}
-                    aria-hidden="true"
-                  />
-                )}
-              </button>
-              <button
-                className={`${actionButtonClass} compact`}
-                aria-label="Pull (Rebase)"
-                data-success={syncSuccess === "pullRebase"}
-                aria-busy={syncBusy === "pullRebase"}
-                disabled={
-                  !!syncBusy || !currentInfo || repository.detached || !!repository.operation
-                }
-                onClick={() => void sync("pullRebase").catch(report)}
-              >
-                <span className="git-sync-label">Pull (Rebase)</span>
-                {syncSuccess === "pullRebase" && <Icon name="check" className="git-sync-success" />}
-                {syncBusy === "pullRebase" && (
-                  <span
-                    className={`spinner w-5 h-5 border-[2px] border-button-secondary rounded-full ${workbenchStyles["spinner"]}`}
-                    aria-hidden="true"
-                  />
-                )}
-              </button>
-              <button
-                className={`${actionButtonClass} compact`}
-                aria-label="Push"
-                data-success={syncSuccess === "push"}
-                aria-busy={syncBusy === "push"}
-                disabled={
-                  !!syncBusy || !currentInfo || repository.detached || !!repository.operation
-                }
-                onClick={() => void sync("push").catch(report)}
-              >
-                <span className="git-sync-label">Push</span>
-                {syncSuccess === "push" && <Icon name="check" className="git-sync-success" />}
-                {syncBusy === "push" && (
-                  <span
-                    className={`spinner w-5 h-5 border-[2px] border-button-secondary rounded-full ${workbenchStyles["spinner"]}`}
-                    aria-hidden="true"
-                  />
-                )}
-              </button>
+              {syncActions.map(([kind, label, needsBranch]) => (
+                <LoadingButton
+                  key={kind}
+                  className={`${actionButtonClass} compact`}
+                  aria-label={label}
+                  data-success={syncSuccess === kind}
+                  loading={syncBusy === kind}
+                  loadingDisplay="overlay"
+                  overlayContent={
+                    syncSuccess === kind ? (
+                      <Icon name="check" className="text-git-added" />
+                    ) : undefined
+                  }
+                  disabled={
+                    !!syncBusy ||
+                    !currentInfo ||
+                    (needsBranch && (repository.detached || !!repository.operation))
+                  }
+                  onClick={() => void sync(kind).catch(report)}
+                >
+                  {label}
+                </LoadingButton>
+              ))}
               <GitCommitDialog
                 key={`${root}:${repository.path}`}
                 repository={repository}

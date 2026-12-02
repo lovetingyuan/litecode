@@ -12,6 +12,7 @@ import {
   reorderTabList,
   syncTabsToNoteOrder,
 } from "./state";
+import { extractPastedImage, resolvePastedImageMeta } from "./pastedImage";
 
 function makeNote(overrides: Partial<NoteMeta> & { id: string }): NoteMeta {
   return {
@@ -161,5 +162,41 @@ describe("notepad global sync reconciliation and tab operations", () => {
     );
     expect(reconciled.openTabs).toEqual(["n2", "n1"]);
     expect(reconciled.activeId).toBe("n1");
+  });
+});
+
+describe("notepad pasted image extraction", () => {
+  const fixedDate = new Date(2026, 11, 2, 23, 5, 9);
+
+  it("extracts clipboard screenshot images and generates timestamped filenames", () => {
+    const file = new File([new Uint8Array([137, 80, 78, 71])], "image.png", { type: "image/png" });
+    const clipboard = {
+      getData: () => "",
+      items: [{ kind: "file", getAsFile: () => file }],
+      files: [],
+    };
+    const extracted = extractPastedImage(clipboard, fixedDate);
+    expect(extracted).not.toBeNull();
+    expect(extracted?.extension).toBe("png");
+    expect(extracted?.formatLabel).toBe("PNG");
+    expect(extracted?.defaultFileName).toBe("pasted-image-20261202-230509.png");
+    expect(extracted?.size).toBe(4);
+  });
+
+  it("keeps meaningful filenames, infers mime from extension, and ignores text+image payloads", () => {
+    const file = new File([new Uint8Array([1, 2, 3])], "diagram.webp", { type: "" });
+    const resolved = resolvePastedImageMeta(file, fixedDate);
+    expect(resolved?.mimeType).toBe("image/webp");
+    expect(resolved?.defaultFileName).toBe("diagram.webp");
+
+    const textAndImageClipboard = {
+      getData: (type: string) => (type === "text/plain" ? "A\tB" : ""),
+      items: [{ kind: "file", getAsFile: () => file }],
+      files: [file],
+    };
+    expect(extractPastedImage(textAndImageClipboard, fixedDate)).toBeNull();
+
+    const emptyFile = new File([], "empty.png", { type: "image/png" });
+    expect(resolvePastedImageMeta(emptyFile, fixedDate)).toBeNull();
   });
 });

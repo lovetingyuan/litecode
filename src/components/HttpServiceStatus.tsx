@@ -4,7 +4,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { initializeHtmlPreviews, stopHttpService, useHtmlPreviews } from "../core/htmlPreview";
 import { errorMessage } from "../core/bridge";
 import { notify } from "../store/store";
-import { actionButtonClass, Icon } from "./ui";
+import { actionButtonClass, Icon, LoadingButton } from "./ui";
 import workbenchStyles from "../styles/workbench.module.css";
 
 export function HttpServiceStatus() {
@@ -92,15 +92,16 @@ export function HttpServiceStatus() {
                   >
                     Open in Browser
                   </button>
-                  <button
+                  <LoadingButton
                     className={`${actionButtonClass} compact`}
-                    disabled={stopping.includes(service.id)}
+                    loading={stopping.includes(service.id)}
+                    loadingLabel="Stopping…"
                     onClick={() =>
                       void stopHttpService(service.id).catch((error) => notify(errorMessage(error)))
                     }
                   >
-                    {stopping.includes(service.id) ? "Stopping…" : "Stop Server"}
-                  </button>
+                    Stop Server
+                  </LoadingButton>
                 </div>
               </section>
             ))}

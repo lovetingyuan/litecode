@@ -5,7 +5,7 @@ import { monaco } from "../editor/monaco";
 import { editorFontOptions } from "../editor/font";
 import { diffOptions } from "../editor/settings";
 import { useApp } from "../store/store";
-import { actionButtonClass, Icon, IconButton } from "./ui";
+import { actionButtonClass, IconButton, LoadingButton } from "./ui";
 import { readConflictDiff, resolveConflict } from "../editor/documents";
 import { errorMessage } from "../core/bridge";
 import type { DiffRequest } from "../types/types";
@@ -160,32 +160,33 @@ export function DiffViewer() {
               className="flex flex-wrap items-center justify-end gap-2 border-t border-strong p-3"
               aria-busy={busy}
             >
-              <button className={actionButtonClass} disabled={busy} onClick={() => void choose()}>
-                {busy && pendingAction === "refresh" && (
-                  <Icon name="loading" className="animate-spin" />
-                )}
-                {busy && pendingAction === "refresh" ? "Refreshing…" : "Refresh Comparison"}
-              </button>
-              <button
+              <LoadingButton
                 className={actionButtonClass}
+                loading={busy && pendingAction === "refresh"}
+                loadingLabel="Refreshing…"
+                disabled={busy}
+                onClick={() => void choose()}
+              >
+                Refresh Comparison
+              </LoadingButton>
+              <LoadingButton
+                className={actionButtonClass}
+                loading={busy && pendingAction === "reload"}
+                loadingLabel="Loading…"
                 disabled={busy || !!diff.error}
                 onClick={() => void choose("reload")}
               >
-                {busy && pendingAction === "reload" && (
-                  <Icon name="loading" className="animate-spin" />
-                )}
-                {busy && pendingAction === "reload" ? "Loading…" : "Use Disk Version"}
-              </button>
-              <button
+                Use Disk Version
+              </LoadingButton>
+              <LoadingButton
                 className={actionButtonClass}
+                loading={busy && pendingAction === "overwrite"}
+                loadingLabel="Saving…"
                 disabled={busy || !!diff.error}
                 onClick={() => void choose("overwrite")}
               >
-                {busy && pendingAction === "overwrite" && (
-                  <Icon name="loading" className="animate-spin" />
-                )}
-                {busy && pendingAction === "overwrite" ? "Saving…" : "Keep Current Version"}
-              </button>
+                Keep Current Version
+              </LoadingButton>
               <button className={actionButtonClass} disabled={busy} onClick={close}>
                 Cancel
               </button>

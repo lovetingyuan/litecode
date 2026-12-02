@@ -21,6 +21,24 @@ export async function call<T>(command: string, args?: Record<string, unknown>): 
     throw error;
   }
 }
+export async function callBinary<T>(
+  command: string,
+  payload: ArrayBuffer | Uint8Array,
+  headers?: HeadersInit,
+): Promise<T> {
+  if (!desktop) {
+    throw {
+      code: "desktop",
+      message: "This operation needs the LiteCode desktop app. Run npm run tauri dev.",
+    };
+  }
+  try {
+    return await invoke<T>(command, payload, headers ? { headers } : undefined);
+  } catch (error) {
+    logCommandError(command, error);
+    throw error;
+  }
+}
 export const channel = (fn: (batch: SearchBatch) => void) => {
   const c = new Channel<SearchBatch>();
   c.onmessage = (batch) => {

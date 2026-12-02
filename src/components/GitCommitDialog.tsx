@@ -1,4 +1,4 @@
-import { actionButtonClass } from "./ui";
+import { actionButtonClass, LoadingButton } from "./ui";
 import workbenchStyles from "../styles/workbench.module.css";
 import gitStyles from "../styles/git.module.css";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -181,19 +181,15 @@ export function GitCommitDialog({
             <div
               className={`modal-actions flex justify-end gap-2 mt-6 ${workbenchStyles["modal-actions"]}`}
             >
-              <button
+              <LoadingButton
                 type="submit"
                 className={`primary bg-focus text-foreground-strong rounded-[2px] py-[5px] px-[14px] ${workbenchStyles["primary"]}`}
+                loading={submitting}
+                loadingLabel="Committing…"
                 disabled={!canCommit}
               >
-                {submitting && (
-                  <span
-                    className={`spinner w-5 h-5 border-[2px] border-button-secondary rounded-full ${workbenchStyles["spinner"]}`}
-                    aria-hidden="true"
-                  />
-                )}
-                {submitting ? "Committing…" : commitLabel}
-              </button>
+                {commitLabel}
+              </LoadingButton>
               <button type="button" disabled={submitting} onClick={() => setOpen(false)}>
                 Cancel
               </button>
