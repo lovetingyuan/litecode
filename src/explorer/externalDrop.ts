@@ -89,13 +89,12 @@ export async function copyDroppedItems(
 export async function openDroppedItems(
   items: DropItem[],
   services: {
-    folder: (path: string, newWindow: boolean) => Promise<unknown>;
+    folder: (path: string) => Promise<unknown>;
     file: (path: string) => Promise<unknown>;
   },
   signal: AbortSignal,
 ) {
   const failed: CopyReport["failed"] = [];
-  let folders = 0;
   // Establish the workspace first; mixed files always belong to the original window.
   for (const item of [...items.filter((i) => i.directory), ...items.filter((i) => !i.directory)]) {
     if (signal.aborted) {
@@ -103,7 +102,7 @@ export async function openDroppedItems(
     }
     try {
       if (item.directory) {
-        await services.folder(item.path, folders++ > 0);
+        await services.folder(item.path);
       } else {
         await services.file(item.path);
       }

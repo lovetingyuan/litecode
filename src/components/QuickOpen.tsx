@@ -322,7 +322,7 @@ export function QuickOpen() {
           id: path,
           label: basename(path),
           description: path,
-          run: () => openFolder(false, path),
+          run: () => openFolder(undefined, path),
         }));
     }
     if (query.startsWith("edt ")) {

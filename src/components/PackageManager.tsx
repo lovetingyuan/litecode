@@ -7,7 +7,7 @@ import { usePackageManager } from "../packages/usePackageManager";
 import type { PackageDependency } from "../types/packages";
 import type { Doc } from "../types/types";
 import { actionButtonClass, Icon } from "./ui";
-import { PackageDependencies } from "./PackageDependencies";
+import { PackageDependencies, PackageNameCopyButton } from "./PackageDependencies";
 
 export function PackageManager({ doc }: Readonly<{ doc: Doc }>) {
   const { root, manifest, snapshot, registry, loading, error, refresh } = usePackageManager(doc);
@@ -41,6 +41,7 @@ export function PackageManager({ doc }: Readonly<{ doc: Doc }>) {
           <div>
             <h1 className="text-[24px] font-semibold text-foreground-strong">
               {manifest?.name || "Unnamed package"}{" "}
+              {manifest?.name && <PackageNameCopyButton name={manifest.name} />}
               {manifest?.version && (
                 <span className="ml-3 text-[14px] font-normal text-muted">v{manifest.version}</span>
               )}

@@ -1173,14 +1173,39 @@ describe("Workspace switches", () => {
     },
   );
 
-  it("closes loose editors when opening the first project through the picker", async () => {
-    setup();
-    setApp({ root: null });
+  it("opens a folder in the current window when the window is empty", async () => {
+    setApp({ root: null, docs: {}, groups: [] });
     vi.mocked(call).mockResolvedValueOnce("C:/next");
     await openFolder();
     expect(useApp.getState().root).toBe("C:/next");
-    expect(useApp.getState().docs).toEqual({});
     expect(commandCalls("open_workspace")[0][1]).toEqual({ path: "C:/next", newWindow: false });
+  });
+
+  it.each([
+    { label: "loose editors are open", root: null, openLoose: true },
+    { label: "a folder is already open", root: "C:/workspace", openLoose: false },
+  ])("opens a folder in a new window by default when $label", async ({ root, openLoose }) => {
+    if (openLoose) {
+      setup();
+    } else {
+      setApp({ docs: {}, groups: [] });
+    }
+    setApp({ root });
+    const before = useApp.getState();
+    vi.mocked(call).mockImplementation(async (command) => {
+      if (command === "pick_path") {
+        return "C:/next" as never;
+      }
+      if (command === "open_workspace") {
+        return false as never;
+      }
+      return undefined as never;
+    });
+    await openFolder();
+    expect(useApp.getState().root).toBe(root);
+    expect(useApp.getState().docs).toEqual(before.docs);
+    expect(commandCalls("open_workspace")[0][1]).toEqual({ path: "C:/next", newWindow: true });
+    expect(commands.find((c) => c.id === "litecode.openFolderInNewWindow")).toBeUndefined();
   });
 
   it.each([null, "C:/workspace"])(

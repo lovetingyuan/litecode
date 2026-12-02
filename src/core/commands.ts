@@ -163,8 +163,13 @@ async function confirmWorkspaceDocumentsClose() {
   return true;
 }
 
+function isEmptyWindow() {
+  const { root, docs, groups } = useApp.getState();
+  return !root && !Object.keys(docs).length && groups.every((group) => !group.tabs.length);
+}
+
 let openingFolder = false;
-export async function openFolder(newWindow = false, recentPath?: string, reuseExisting = true) {
+export async function openFolder(newWindow?: boolean, recentPath?: string, reuseExisting = true) {
   if (openingFolder) {
     return;
   }
@@ -188,8 +193,9 @@ export async function openFolder(newWindow = false, recentPath?: string, reuseEx
     const path = info.path;
     setApp({ openingWorkspace: path });
     const root = useApp.getState().root;
+    const openInNewWindow = newWindow ?? !isEmptyWindow();
     const switching =
-      !newWindow &&
+      !openInNewWindow &&
       (!root || normalize(root).replace(/\/$/, "") !== normalize(path).replace(/\/$/, ""));
     if (switching) {
       if (!(await confirmWorkspaceDocumentsClose())) {
@@ -199,7 +205,7 @@ export async function openFolder(newWindow = false, recentPath?: string, reuseEx
     await checkpoint();
     const same = await call<boolean>("open_workspace", {
       path,
-      newWindow,
+      newWindow: openInNewWindow,
       ...(!reuseExisting ? { reuseExisting: false } : {}),
       ...(info.trust ? { trust: info.trust } : {}),
     });
@@ -515,12 +521,6 @@ export const commands: Command[] = [
     key: "Ctrl+K Ctrl+O",
     menu: "File",
     run: () => openFolder(),
-  },
-  {
-    id: "litecode.openFolderInNewWindow",
-    label: "Open Folder in New Window…",
-    menu: "File",
-    run: () => openFolder(true),
   },
   {
     id: "workbench.action.openRecent",

@@ -63,7 +63,7 @@ export function WelcomePage() {
                       className={`welcome-recent flex items-baseline gap-5 max-w-full py-1 px-0 text-[18px] leading-[26px] text-left rounded-[2px] ${welcomeStyles["welcome-recent"]}`}
                       title={visiblePath(path)}
                       onClick={() =>
-                        void openFolder(false, path).catch((e) => notify(errorMessage(e)))
+                        void openFolder(undefined, path).catch((e) => notify(errorMessage(e)))
                       }
                     >
                       <span

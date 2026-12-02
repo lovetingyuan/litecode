@@ -1,6 +1,6 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useState, type ReactNode } from "react";
-import { errorMessage } from "../core/bridge";
+import { desktop, errorMessage } from "../core/bridge";
 import { notify } from "../store/store";
 import {
   dependencySections,
@@ -9,7 +9,7 @@ import {
   isMajorUpgrade,
 } from "../packages/manifest";
 import type { DependencySection, PackageDependency, PackageRegistry } from "../types/packages";
-import { actionButtonClass, Icon } from "./ui";
+import { actionButtonClass, Icon, IconButton } from "./ui";
 
 export function PackageLink({
   href,
@@ -29,6 +29,30 @@ export function PackageLink({
     >
       {children}
     </a>
+  );
+}
+
+export function PackageNameCopyButton({ name }: Readonly<{ name: string }>) {
+  async function copyName() {
+    try {
+      if (desktop) {
+        await (await import("@tauri-apps/plugin-clipboard-manager")).writeText(name);
+      } else {
+        await navigator.clipboard.writeText(name);
+      }
+      notify(`Copied package name: ${name}`);
+    } catch (error) {
+      notify(`Could not copy package name: ${errorMessage(error)}`);
+    }
+  }
+
+  return (
+    <IconButton
+      icon="copy"
+      label={`Copy package name ${name}`}
+      className="align-middle"
+      onClick={() => void copyName()}
+    />
   );
 }
 
@@ -134,6 +158,7 @@ export function PackageDependencies({
                           >
                             {dependency.name}
                           </PackageLink>
+                          <PackageNameCopyButton name={dependency.name} />
                           {repository ? (
                             <PackageLink
                               href={repository}

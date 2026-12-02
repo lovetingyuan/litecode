@@ -20,6 +20,10 @@ import "@codingame/monaco-vscode-api/vscode/vs/editor/contrib/smartSelect/browse
 import "@codingame/monaco-vscode-api/vscode/vs/editor/contrib/inlayHints/browser/inlayHintsContribution";
 import "@codingame/monaco-vscode-api/vscode/vs/editor/contrib/semanticTokens/browser/viewportSemanticTokens";
 import "@codingame/monaco-vscode-api/vscode/vs/editor/contrib/wordHighlighter/browser/wordHighlighter";
+import { getService, IOpenerService } from "@codingame/monaco-vscode-api";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { desktop, errorMessage } from "../core/bridge";
+import { notify } from "../store/store";
 import { EditorExtensionsRegistry } from "@codingame/monaco-vscode-api/vscode/vs/editor/browser/editorExtensions";
 import { FormattingConflicts } from "@codingame/monaco-vscode-api/vscode/vs/editor/contrib/format/browser/format";
 import {
@@ -54,4 +58,46 @@ export function configureFormatting() {
     async (providers) =>
       providers.find((provider) => provider.displayName === "LiteCode") ?? providers[0],
   );
+}
+
+const allowedExternalProtocols = new Set(["http:", "https:", "mailto:"]);
+
+function externalLinkUrl(href: string): string | undefined {
+  const trimmed = href.trim();
+  // oxlint-disable-next-line no-control-regex -- Reject control characters before URL normalization can discard them.
+  if (!trimmed || /[\u0000-\u001f\u007f]/.test(trimmed)) {
+    return undefined;
+  }
+  try {
+    const url = new URL(trimmed);
+    return allowedExternalProtocols.has(url.protocol) ? url.href : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export async function configureLinkOpener() {
+  const openerService = await getService(IOpenerService);
+  openerService.setDefaultExternalOpener({
+    openExternal: async (href) => {
+      const url = externalLinkUrl(href);
+      if (!url) {
+        return false;
+      }
+      if (!desktop) {
+        if (/^https?:/i.test(url)) {
+          window.open(url, "_blank", "noopener,noreferrer");
+          return true;
+        }
+        return false;
+      }
+      try {
+        await openUrl(url);
+        return true;
+      } catch (error) {
+        notify(errorMessage(error));
+        return false;
+      }
+    },
+  });
 }

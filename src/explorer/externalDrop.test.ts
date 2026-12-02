@@ -24,7 +24,7 @@ describe("external file drops", () => {
     expect(externalDropDirectory(undefined, false)).toBe("");
   });
 
-  it("opens folders in separate windows, then every file in the original group", async () => {
+  it("opens folders before files in the original group", async () => {
     const calls: unknown[] = [];
     await openDroppedItems(
       [
@@ -34,8 +34,8 @@ describe("external file drops", () => {
         { path: "folder2", directory: true },
       ],
       {
-        folder: async (path, newWindow) => {
-          calls.push([path, newWindow]);
+        folder: async (path) => {
+          calls.push(["folder", path]);
         },
         file: async (path) => {
           calls.push(path);
@@ -43,7 +43,7 @@ describe("external file drops", () => {
       },
       new AbortController().signal,
     );
-    expect(calls).toEqual([["folder1", false], ["folder2", true], "a.txt", "b.txt"]);
+    expect(calls).toEqual([["folder", "folder1"], ["folder", "folder2"], "a.txt", "b.txt"]);
   });
 
   it("reports a failed file but still opens later files", async () => {

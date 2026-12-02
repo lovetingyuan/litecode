@@ -222,10 +222,10 @@ export function useExternalDrop(ready: boolean) {
           const failed = await openDroppedItems(
             items,
             {
-              folder: async (path, newWindow) => {
+              folder: async (path) => {
                 changingWorkspace = true;
                 try {
-                  await openFolder(newWindow, path);
+                  await openFolder(undefined, path);
                 } finally {
                   changingWorkspace = false;
                 }
