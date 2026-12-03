@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  appendLayoutGroup,
   layoutGroups,
   restoreLayout,
   splitLayout,
@@ -36,5 +37,10 @@ describe("Editor layout", () => {
     expect(restoreLayout({ ...row([Infinity, 0]), id: undefined }, ["0", "1"])).toMatchObject({
       sizes: [1, 1],
     });
+  });
+  it("appends on the same axis while preserving existing pane proportions", () => {
+    const layout = appendLayoutGroup(row([600, 400]), "new", "horizontal");
+    expect(layoutGroups(layout)).toEqual(["0", "1", "new"]);
+    expect(layout).toMatchObject({ id: "row", sizes: [600, 400, 500] });
   });
 });

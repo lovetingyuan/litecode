@@ -12,9 +12,10 @@ import { call, desktop, errorMessage } from "../core/bridge";
 import { manageWorkspaceTrust, trustedCall } from "../core/workspaceTrust";
 import { useApp, setApp, notify } from "../store/store";
 import { ask } from "../components/dialog";
-import { layoutGroups, type SplitDirection } from "../editor/editorLayout";
+import { layoutGroups } from "../editor/editorLayout";
 import {
   activePane,
+  addLayoutSplit,
   addSplit,
   addTab,
   patchPane,
@@ -137,9 +138,30 @@ export async function runTerminalCommand(cwd: string, program: string, args: str
   focusTerminal(id);
 }
 
-export async function splitTerminal(direction: SplitDirection = "right", source = activePane()) {
-  const runtime = source && runtimes.get(source);
-  if (!source || !runtime) {
+export async function splitTerminal(
+  direction: "right" | "down" = "right",
+  target?: { paneId: string } | { tabId: string },
+) {
+  let source;
+  if (target && "paneId" in target) {
+    source = target.paneId;
+  } else {
+    const { tabs, activeTab } = useTerminal.getState();
+    const tab = tabs.find((t) => t.id === (target?.tabId ?? activeTab));
+    if (!tab) {
+      return;
+    }
+    if (!tab.activePane) {
+      const { root, openingWorkspace } = useApp.getState();
+      if (openingWorkspace === null) {
+        addLayoutSplit(tab.id, direction, root);
+      }
+      return;
+    }
+    source = tab.activePane;
+  }
+  const runtime = runtimes.get(source);
+  if (!runtime) {
     return;
   }
   await runtime.starting;
@@ -747,7 +769,12 @@ export function mountPane(id: string, host: HTMLElement) {
   }
   if (activePane() === id && useApp.getState().view === "terminal") {
     requestAnimationFrame(() => {
-      if (!r.disposed && r.visible) {
+      if (
+        !r.disposed &&
+        r.visible &&
+        activePane() === id &&
+        useApp.getState().view === "terminal"
+      ) {
         r.terminal.focus();
       }
     });

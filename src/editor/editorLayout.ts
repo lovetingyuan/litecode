@@ -141,6 +141,18 @@ export function splitLayout(
   };
 }
 
+export function appendLayoutGroup(node: EditorLayout, id: string, axis: EditorSplit["axis"]) {
+  const leaf: EditorLayout = { type: "group", id };
+  if (node.type === "split" && node.axis === axis) {
+    return {
+      ...node,
+      children: [...node.children, leaf],
+      sizes: [...node.sizes, total(node.sizes) / node.children.length],
+    };
+  }
+  return branch([node, leaf], axis);
+}
+
 export function removeLayoutGroup(node: EditorLayout, id: string): EditorLayout | null {
   if (node.type === "group") {
     return node.id === id ? null : node;

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { assert, beforeEach, describe, expect, it, vi } from "vitest";
 
 // Terminal lifecycle tests run without a browser; theme resolution is verified separately.
 vi.mock("../styles/theme", () => ({ terminalTheme: () => ({}) }));
@@ -54,7 +54,7 @@ import { trustedCall } from "../core/workspaceTrust";
 import { completeDialogAction } from "../test/dialogActions";
 const { ask } = dialogResponses;
 import { useApp } from "../store/store";
-import { addSplit, addTab, patchPane, useTerminal } from "./state";
+import { activePane, addSplit, addTab, clearPaneSelection, patchPane, useTerminal } from "./state";
 import {
   closePane,
   closeTab,
@@ -62,6 +62,7 @@ import {
   resetTerminals,
   restartPane,
   runTerminalCommand,
+  splitTerminal,
 } from "./runtime";
 
 const host = () => ({
@@ -144,6 +145,41 @@ describe("package terminal commands", () => {
     expect(vi.mocked(call).mock.calls.some(([command]) => command === "terminal_write")).toBe(
       false,
     );
+  });
+});
+
+describe("terminal splits", () => {
+  it("adds a fresh shell below both panes when selection is cleared", async () => {
+    useApp.setState({ root: "C:/project", openingWorkspace: null });
+    const first = await start(addTab("cmd"));
+    await splitTerminal("right");
+    const right = activePane();
+    assert(right);
+    await start(right);
+    patchPane(right, { cwd: "C:/project/subdir" });
+    const originalLayout = useTerminal.getState().tabs[0].layout;
+
+    clearPaneSelection();
+    expect(activePane()).toBeUndefined();
+    await splitTerminal("down");
+    const bottom = activePane();
+    assert(bottom);
+    await start(bottom);
+
+    const createArgs = vi.mocked(trustedCall).mock.lastCall?.[1];
+    expect(typeof createArgs === "function" ? createArgs() : createArgs).toMatchObject({
+      cwd: "C:/project",
+      profile: null,
+      source: null,
+    });
+    expect(useTerminal.getState().tabs[0].layout).toMatchObject({
+      axis: "vertical",
+      children: [originalLayout, { type: "group", id: bottom }],
+    });
+
+    await closePane(bottom);
+    expect(useTerminal.getState().tabs[0].layout).toEqual(originalLayout);
+    expect(hasPane(first) && hasPane(right)).toBe(true);
   });
 });
 

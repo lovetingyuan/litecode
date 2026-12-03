@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import {
+  appendLayoutGroup,
   layoutGroups,
   removeLayoutGroup,
   splitLayout,
@@ -29,7 +30,7 @@ export type Pane = {
 type TerminalTab = {
   id: string;
   name?: string;
-  activePane: string;
+  activePane?: string;
   layout: EditorLayout;
 };
 type State = {
@@ -63,11 +64,11 @@ export function addTab(profile?: string) {
   }));
   return pane.id;
 }
-function makePane(profile?: string): Pane {
+function makePane(profile?: string, cwd = ""): Pane {
   return {
     id: crypto.randomUUID(),
     profile,
-    cwd: "",
+    cwd,
     initialCwd: "",
     reportedCwd: false,
     status: "starting",
@@ -80,18 +81,28 @@ export function addSplit(source: string, direction: SplitDirection) {
     return;
   }
   const pane = makePane(state.panes[source].profile);
+  return addPaneToTab(tab.id, pane, splitLayout(tab.layout, source, pane.id, direction));
+}
+
+export function addLayoutSplit(tabId: string, direction: "right" | "down", cwd: string | null) {
+  const tab = useTerminal.getState().tabs.find((t) => t.id === tabId);
+  if (!tab) {
+    return;
+  }
+  const pane = makePane(undefined, cwd ?? "");
+  const layout = appendLayoutGroup(
+    tab.layout,
+    pane.id,
+    direction === "right" ? "horizontal" : "vertical",
+  );
+  return addPaneToTab(tab.id, pane, layout);
+}
+
+function addPaneToTab(tabId: string, pane: Pane, layout: EditorLayout) {
   useTerminal.setState((s) => ({
     panes: { ...s.panes, [pane.id]: pane },
-    tabs: s.tabs.map((t) =>
-      t.id === tab.id
-        ? {
-            ...t,
-            activePane: pane.id,
-            layout: splitLayout(t.layout, source, pane.id, direction),
-          }
-        : t,
-    ),
-    activeTab: tab.id,
+    tabs: s.tabs.map((t) => (t.id === tabId ? { ...t, activePane: pane.id, layout } : t)),
+    activeTab: tabId,
   }));
   return pane.id;
 }
@@ -139,6 +150,12 @@ export function activePane() {
 export function selectPane(id: string) {
   useTerminal.setState((s) => ({
     tabs: s.tabs.map((t) => (layoutGroups(t.layout).includes(id) ? { ...t, activePane: id } : t)),
+  }));
+}
+export function clearPaneSelection() {
+  useTerminal.setState((s) => ({
+    find: false,
+    tabs: s.tabs.map((t) => (t.id === s.activeTab ? { ...t, activePane: undefined } : t)),
   }));
 }
 export function reorderTab(id: string, before: string) {

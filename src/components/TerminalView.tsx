@@ -13,7 +13,13 @@ import {
   resizeLayout,
   type EditorLayout,
 } from "../editor/editorLayout";
-import { reorderTab, selectPane, useTerminal } from "../terminal/state";
+import {
+  activePane,
+  clearPaneSelection,
+  reorderTab,
+  selectPane,
+  useTerminal,
+} from "../terminal/state";
 import {
   closePane,
   closeTab,
@@ -58,6 +64,7 @@ export default function TerminalView() {
   const currentDefault = useTerminal((s) => s.defaultProfile);
   const finding = useTerminal((s) => s.find);
   const visible = useApp((s) => s.view === "terminal");
+  const hasSelectedPane = !!tabs.find((tab) => tab.id === selected)?.activePane;
   const tabBar = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (visible) {
@@ -66,15 +73,39 @@ export default function TerminalView() {
         ?.scrollIntoView({ block: "nearest", inline: "nearest" });
     }
   }, [selected, visible]);
+  useEffect(() => {
+    if (!visible) {
+      return;
+    }
+    function deselectOnOutsidePointerDown(event: PointerEvent) {
+      if (
+        !activePane() ||
+        !(event.target instanceof Element) ||
+        event.target.closest("[data-terminal-pane], [data-terminal-pane-control], .modal-panel")
+      ) {
+        return;
+      }
+      if (useTerminal.getState().find) {
+        findTerminal("");
+      }
+      clearPaneSelection();
+      const focused = document.activeElement;
+      if (focused instanceof HTMLElement && focused.closest("[data-terminal-pane]")) {
+        focused.blur();
+      }
+    }
+    document.addEventListener("pointerdown", deselectOnOutsidePointerDown, true);
+    return () => document.removeEventListener("pointerdown", deselectOnOutsidePointerDown, true);
+  }, [visible]);
+  function tabProfile(tab: (typeof tabs)[number]) {
+    return panes[tab.activePane ?? layoutGroups(tab.layout)[0]]?.profile;
+  }
   async function rename(id: string) {
     const tab = useTerminal.getState().tabs.find((t) => t.id === id);
     if (!tab) {
       return;
     }
-    const value = await input(
-      "Rename Terminal",
-      tab.name ?? panes[tab.activePane]?.profile ?? "Terminal",
-    );
+    const value = await input("Rename Terminal", tab.name ?? tabProfile(tab) ?? "Terminal");
     if (value) {
       useTerminal.setState((s) => ({
         tabs: s.tabs.map((t) => (t.id === id ? { ...t, name: value } : t)),
@@ -101,6 +132,7 @@ export default function TerminalView() {
               <ContextMenu.Trigger
                 render={
                   <div
+                    data-terminal-pane-control=""
                     className={`terminal-tab relative flex items-center min-w-[110px] max-w-60 shrink-0 border-r border-r-panel border-t border-t-transparent ${terminalStyles["terminal-tab"]}${tab.id === selected ? " active" : ""}`}
                   />
                 }
@@ -152,9 +184,7 @@ export default function TerminalView() {
                   }}
                 >
                   <Icon name="terminal" />
-                  <span>
-                    {tab.name ?? panes[tab.activePane]?.profile ?? currentDefault ?? "Terminal"}
-                  </span>
+                  <span>{tab.name ?? tabProfile(tab) ?? currentDefault ?? "Terminal"}</span>
                   {layoutGroups(tab.layout).length > 1 && (
                     <small>{layoutGroups(tab.layout).length}</small>
                   )}
@@ -162,23 +192,28 @@ export default function TerminalView() {
                 <IconButton
                   icon="close"
                   className="terminal-tab-close absolute right-1 opacity-[0]"
-                  label={`Close Terminal Tab ${tab.name ?? panes[tab.activePane]?.profile ?? "Terminal"}`}
+                  label={`Close Terminal Tab ${tab.name ?? tabProfile(tab) ?? "Terminal"}`}
                   onClick={() => closeTab(tab.id)}
                 />
               </ContextMenu.Trigger>
               <ContextMenu.Portal>
                 <ContextMenu.Positioner className="z-90">
                   <ContextMenu.Popup
+                    data-terminal-pane-control=""
                     className={`context-menu bg-editor text-foreground p-1 border border-strong rounded-[5px] min-w-[210px] z-[90] ${workbenchStyles["context-menu"]}`}
                   >
                     <ContextMenu.Item onClick={() => safe(rename(tab.id))}>
                       Rename…
                     </ContextMenu.Item>
-                    <ContextMenu.Item onClick={() => safe(splitTerminal("right", tab.activePane))}>
-                      Split Right
+                    <ContextMenu.Item
+                      onClick={() => safe(splitTerminal("right", { tabId: tab.id }))}
+                    >
+                      {tab.activePane ? "Split Right" : "Add Terminal to the Right of Layout"}
                     </ContextMenu.Item>
-                    <ContextMenu.Item onClick={() => safe(splitTerminal("down", tab.activePane))}>
-                      Split Down
+                    <ContextMenu.Item
+                      onClick={() => safe(splitTerminal("down", { tabId: tab.id }))}
+                    >
+                      {tab.activePane ? "Split Down" : "Add Terminal Below Layout"}
                     </ContextMenu.Item>
                     <ContextMenu.Separator className="menu-separator" />
                     <ContextMenu.Item onClick={() => closeTab(tab.id)}>Close Tab</ContextMenu.Item>
@@ -229,26 +264,29 @@ export default function TerminalView() {
           </Menu.Root>
           <IconButton
             icon="split-horizontal"
-            label="Split Terminal Right"
+            data-terminal-pane-control=""
+            label={hasSelectedPane ? "Split Terminal Right" : "Add Terminal to the Right of Layout"}
             disabled={!tabs.length}
             onClick={() => safe(splitTerminal("right"))}
           />
           <IconButton
             icon="split-vertical"
-            label="Split Terminal Down"
+            data-terminal-pane-control=""
+            label={hasSelectedPane ? "Split Terminal Down" : "Add Terminal Below Layout"}
             disabled={!tabs.length}
             onClick={() => safe(splitTerminal("down"))}
           />
           <IconButton
             icon="search"
+            data-terminal-pane-control=""
             label="Find in Terminal (Ctrl+F)"
-            disabled={!tabs.length}
+            disabled={!hasSelectedPane}
             onClick={() => useTerminal.setState({ find: !finding })}
           />
           <SettingsButton />
         </div>
       </div>
-      {finding && <TerminalFind />}
+      {finding && hasSelectedPane && <TerminalFind />}
       <div className="terminal-content relative flex-1 min-h-0 min-w-0 overflow-hidden">
         {tabs.map((tab) => (
           <div
@@ -377,9 +415,9 @@ function TerminalPane({ id, visible }: Readonly<{ id: string; visible: boolean }
           }
         }}
       >
-        <div ref={host} className="terminal-host absolute inset-[24px_1px_1px_6px]" />
+        <div ref={host} className="terminal-host absolute inset-[24px_1px_1px_12px]" />
         <div
-          className="terminal-pane-caption absolute top-[3px] left-[7px] right-[30px] overflow-hidden text-ellipsis whitespace-nowrap text-git-ignored text-[11px] pointer-events-none"
+          className="terminal-pane-caption absolute top-[3px] left-[12px] right-[30px] overflow-hidden text-ellipsis whitespace-nowrap text-git-ignored text-[11px] pointer-events-none"
           title={pane.cwd}
         >
           {pane.status === "starting" ? "Starting…" : pane.cwd}
@@ -407,6 +445,7 @@ function TerminalPane({ id, visible }: Readonly<{ id: string; visible: boolean }
       <ContextMenu.Portal>
         <ContextMenu.Positioner className="z-90">
           <ContextMenu.Popup
+            data-terminal-pane-control=""
             className={`context-menu bg-editor text-foreground p-1 border border-strong rounded-[5px] min-w-[210px] z-[90] ${workbenchStyles["context-menu"]}`}
           >
             <ContextMenu.Item onClick={() => safe(copyTerminal(id))}>Copy</ContextMenu.Item>
@@ -420,10 +459,10 @@ function TerminalPane({ id, visible }: Readonly<{ id: string; visible: boolean }
               Clear
             </ContextMenu.Item>
             <ContextMenu.Separator className="menu-separator" />
-            <ContextMenu.Item onClick={() => safe(splitTerminal("right", id))}>
+            <ContextMenu.Item onClick={() => safe(splitTerminal("right", { paneId: id }))}>
               Split Right
             </ContextMenu.Item>
-            <ContextMenu.Item onClick={() => safe(splitTerminal("down", id))}>
+            <ContextMenu.Item onClick={() => safe(splitTerminal("down", { paneId: id }))}>
               Split Down
             </ContextMenu.Item>
             <ContextMenu.Item onClick={() => closePane(id)}>Close Pane</ContextMenu.Item>
@@ -453,6 +492,7 @@ function TerminalFind() {
       className={`terminal-find absolute top-10 right-[15px] z-[5] flex items-center gap-[3px] p-[5px] bg-widget ${terminalStyles["terminal-find"]}`}
       role="search"
       aria-label="Find in terminal"
+      data-terminal-pane-control=""
     >
       <input
         autoFocus
