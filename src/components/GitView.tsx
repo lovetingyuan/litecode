@@ -13,7 +13,7 @@ import {
   type KeyboardEvent,
 } from "react";
 import { Allotment, type AllotmentHandle } from "allotment";
-import { FileTree, useFileTree } from "@pierre/trees/react";
+import { FileTree, useFileTree, useFileTreeSelection } from "@pierre/trees/react";
 import { treeIcons } from "../explorer/treeIcons";
 import { themeToTreeStyles, type GitStatusEntry } from "@pierre/trees";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -50,7 +50,7 @@ import {
   runGitOperation,
   selectedRepository,
 } from "../git/git";
-import { filesUnder, groupChanges, visibleRange, type ChangeGroup } from "../git/changes";
+import { filesForSelection, groupChanges, visibleRange, type ChangeGroup } from "../git/changes";
 import type { GitTab } from "../types/gitHistory";
 import type {
   GitChange,
@@ -673,7 +673,7 @@ export function GitView() {
                 className="git-panel-content overflow-auto flex-1 min-h-0 pb-[18px]"
               >
                 <GitChangePanes
-                  key={repository.path}
+                  key={`${git.session}:${repository.path}`}
                   repository={repository}
                   tree={layout === "tree"}
                   busy={!!busy}
@@ -908,7 +908,7 @@ function GitChangePanes({
           if (collapsed[kind]) {
             minimum = 28;
           } else {
-            if (tree && actions[kind]) {
+            if (actions[kind]) {
               minimum = 82;
             } else {
               minimum = 54;
@@ -922,7 +922,7 @@ function GitChangePanes({
             minimum: minimum,
           };
         }),
-    [grouped, collapsed, tree, actions],
+    [grouped, collapsed, actions],
   );
   const minimum = panes.reduce((sum, pane) => sum + pane.minimum, 0);
   useLayoutEffect(() => {
@@ -1097,6 +1097,7 @@ function GitChangeSection({
             activeDiffPath={activeDiffPath}
             busy={busy}
             run={run}
+            onActionsChange={onActionsChange}
           />
         ))}
     </section>
@@ -1110,14 +1111,17 @@ type ChangesProps = {
   activeDiffPath: string | undefined;
   busy: boolean;
   run: (action: "stage" | "unstage" | "discard", files?: GitChange[]) => Promise<unknown>;
+  onActionsChange: (kind: ChangeGroup, visible: boolean) => void;
 };
+type ChangeActionProps = Pick<ChangesProps, "repository" | "kind" | "busy" | "run">;
+
 function FileActions({
   repository,
   change,
   kind,
   busy,
   run,
-}: Omit<ChangesProps, "changes" | "activeDiffPath"> & { change: GitChange }) {
+}: ChangeActionProps & { change: GitChange }) {
   return (
     <div
       className="actions flex items-center gap-[2px] shrink-0 git-file-actions"
@@ -1146,12 +1150,66 @@ function FileActions({
     </div>
   );
 }
+
+function GitSelectionActions({
+  repository,
+  kind,
+  busy,
+  run,
+  onActionsChange,
+  files,
+  selectedPath,
+}: ChangeActionProps &
+  Pick<ChangesProps, "onActionsChange"> & {
+    files: GitChange[];
+    selectedPath?: string;
+  }) {
+  useLayoutEffect(() => {
+    onActionsChange(kind, true);
+    return () => onActionsChange(kind, false);
+  }, [kind, onActionsChange]);
+  const summary =
+    selectedPath ?? `${files.length} ${files.length === 1 ? "file" : "files"} selected`;
+  return (
+    <div className="git-selection-actions flex shrink-0 items-center gap-[5px] px-2 py-[2px] text-[11px] text-muted">
+      <span className="min-w-0 flex-1 truncate" title={summary} aria-live="polite">
+        {summary}
+      </span>
+      <div className="actions flex items-center gap-[2px] shrink-0">
+        {selectedPath && !selectedPath.endsWith("/") && (
+          <IconButton
+            icon="go-to-file"
+            label={`Open Source ${selectedPath}`}
+            onClick={() => void openGitSource(repository, selectedPath).catch(report)}
+          />
+        )}
+        {kind !== "staged" && kind !== "conflicts" && (
+          <IconButton
+            icon="discard"
+            label={`Discard ${selectedPath ?? "Selected"}`}
+            disabled={busy}
+            onClick={() => void run("discard", files)}
+          />
+        )}
+        <IconButton
+          icon={kind === "staged" ? "remove" : "add"}
+          label={`${kind === "staged" ? "Unstage" : "Stage"} ${selectedPath ?? "Selected"}`}
+          disabled={busy}
+          onClick={() => void run(kind === "staged" ? "unstage" : "stage", files)}
+        />
+      </div>
+    </div>
+  );
+}
+
 function GitChangesList(props: Readonly<ChangesProps>) {
   const { changes, repository, kind, activeDiffPath } = props;
   const host = useRef<HTMLDivElement>(null);
   const [scroll, setScroll] = useState(0);
   const [height, setHeight] = useState(260);
   const [cursorIndex, setCursorIndex] = useState(0);
+  const [selectedPaths, setSelectedPaths] = useState<ReadonlySet<string>>(() => new Set());
+  const selectedFiles = filesForSelection(changes, selectedPaths);
   const range = visibleRange(changes.length, scroll, height);
   useEffect(() => {
     const element = host.current;
@@ -1165,12 +1223,27 @@ function GitChangesList(props: Readonly<ChangesProps>) {
   useEffect(() => {
     setCursorIndex((index) => Math.min(index, changes.length - 1));
   }, [changes.length]);
-  return (
+  useEffect(() => {
+    if (selectedPaths.size !== selectedFiles.length) {
+      setSelectedPaths(new Set(selectedFiles.map(({ path }) => path)));
+    }
+  }, [selectedPaths, selectedFiles]);
+  function toggleSelection(path: string) {
+    setSelectedPaths((previous) => {
+      const next = new Set(previous);
+      if (!next.delete(path)) {
+        next.add(path);
+      }
+      return next;
+    });
+  }
+  const list = (
     <div
       ref={host}
       className={`git-changes-list flex-1 relative overflow-auto min-h-[26px] outline-none ${gitStyles["git-changes-list"]}`}
       role="listbox"
       aria-label={`${kind} files`}
+      aria-multiselectable="true"
       tabIndex={0}
       aria-activedescendant={`git-${kind}-row-${cursorIndex}`}
       onScroll={(e) => setScroll(e.currentTarget.scrollTop)}
@@ -1192,9 +1265,16 @@ function GitChangesList(props: Readonly<ChangesProps>) {
             host.current?.scrollTo({ top: (index + 1) * 26 - height });
           }
         }
-        if (e.key === "Enter" && changes[cursorIndex]) {
+        const change = changes[cursorIndex];
+        if (change && (e.ctrlKey || e.metaKey) && e.key === " ") {
           e.preventDefault();
-          void openGitDiff(repository, changes[cursorIndex], kind === "staged", true).catch(report);
+          if (!e.repeat) {
+            toggleSelection(change.path);
+          }
+        }
+        if (e.key === "Enter" && change) {
+          e.preventDefault();
+          void openGitDiff(repository, change, kind === "staged", true).catch(report);
         }
       }}
     >
@@ -1221,20 +1301,28 @@ function GitChangesList(props: Readonly<ChangesProps>) {
               id={`git-${kind}-row-${index}`}
               className={`git-file-row absolute left-0 right-0 flex items-center gap-[6px] h-[26px] cursor-pointer text-[13px] ${gitStyles["git-file-row"]}`}
               role="option"
-              aria-selected={change.path === activeDiffPath}
+              aria-selected={selectedPaths.has(change.path)}
               aria-label={change.path}
               title={change.oldPath ? `${change.oldPath} → ${change.path}` : change.path}
+              data-active-diff={change.path === activeDiffPath || undefined}
               data-keyboard-cursor={cursorIndex === index || undefined}
               data-git-path={change.path}
               style={{ top: index * 26 }}
-              onClick={() => {
+              onClick={(e) => {
                 setCursorIndex(index);
                 host.current?.focus();
+                if (e.ctrlKey || e.metaKey) {
+                  toggleSelection(change.path);
+                  return;
+                }
+                setSelectedPaths(new Set([change.path]));
                 void openGitDiff(repository, change, kind === "staged").catch(report);
               }}
-              onDoubleClick={() =>
-                void openGitDiff(repository, change, kind === "staged", true).catch(report)
-              }
+              onDoubleClick={(e) => {
+                if (!e.ctrlKey && !e.metaKey) {
+                  void openGitDiff(repository, change, kind === "staged", true).catch(report);
+                }
+              }}
             >
               <FileIcon path={change.path} />
               <span
@@ -1259,13 +1347,16 @@ function GitChangesList(props: Readonly<ChangesProps>) {
       </div>
     </div>
   );
+  return (
+    <>
+      {list}
+      {selectedFiles.length > 1 && <GitSelectionActions {...props} files={selectedFiles} />}
+    </>
+  );
 }
 
-function GitChangesTree(
-  props: ChangesProps & { onActionsChange: (kind: ChangeGroup, visible: boolean) => void },
-) {
-  const { changes, repository, kind, run, busy, activeDiffPath, onActionsChange } = props;
-  const [selected, setSelected] = useState<string>("");
+function GitChangesTree(props: Readonly<ChangesProps>) {
+  const { changes, repository, kind, activeDiffPath } = props;
   const changeIndex = useMemo(() => new Map(changes.map((c) => [c.path, c])), [changes]);
   const latestIndex = useRef(changeIndex);
   latestIndex.current = changeIndex;
@@ -1277,23 +1368,27 @@ function GitChangesTree(
     overscan: 8,
     search: false,
     icons: treeIcons,
-    onSelectionChange: (paths) => setSelected(paths[0] ?? ""),
     renderRowDecoration: ({ row }) => {
       const change = latestIndex.current.get(row.path);
       return change?.conflicted ? { text: "!", title: "Unmerged changes" } : null;
     },
     unsafeCSS: `
       ${sidebarScrollbarCSS}
-      /* Keep tree action selection visible while focused and let the current diff own the background on blur. */
-      :host(:not(:focus-within)) [data-item-selected="true"] {
+      /* On blur, keep grouped selections visible while single selection follows the active diff. */
+      :host(:not([data-multiple-selection]):not(:focus-within)) [data-item-selected="true"] {
         --trees-selected-bg: transparent;
         --trees-selected-fg: var(--trees-fg);
       }
-      :host(:not(:focus-within)) [data-item-selected="true"]:hover {
+      :host(:not([data-multiple-selection]):not(:focus-within)) [data-item-selected="true"]:hover {
         --trees-selected-bg: var(--trees-bg-muted);
+      }
+      :host([data-multiple-selection]) [data-item-selected="true"] {
+        --trees-selected-bg: var(--lc-selection);
       }
     `,
   });
+  const selectedPaths = useFileTreeSelection(model);
+  const selectedFiles = filesForSelection(changes, new Set(selectedPaths));
   const highlightedPath =
     activeDiffPath && changeIndex.has(activeDiffPath) ? activeDiffPath : undefined;
   useLayoutEffect(() => {
@@ -1304,7 +1399,7 @@ function GitChangesTree(
     const row = `[data-type="item"][data-item-path="${CSS.escape(highlightedPath)}"]`;
     // Style the matching virtual row without changing the tree selection used by file actions.
     style.textContent = `
-      :host(:not(:focus-within)) ${row},
+      :host(:not([data-multiple-selection]):not(:focus-within)) ${row},
       ${row}:not([data-item-selected="true"]) {
         background-color: var(--lc-selection-inactive);
         --truncate-marker-background-overlay-color: var(--lc-selection-inactive);
@@ -1344,20 +1439,15 @@ function GitChangesTree(
       })) as GitStatusEntry[],
     );
   }, [model, changes, kind]);
-  const selectedFiles = useMemo(() => filesUnder(changes, selected), [changes, selected]);
-  const hasActions = selectedFiles.length > 0;
-  useLayoutEffect(() => {
-    onActionsChange(kind, hasActions);
-    return () => onActionsChange(kind, false);
-  }, [kind, hasActions, onActionsChange]);
   function open(event: Event, pinned = false) {
     const row = event
       .composedPath()
-      .find((target) => target instanceof HTMLElement && target.hasAttribute("data-item-path")) as
-      | HTMLElement
-      | undefined;
+      .find(
+        (target): target is HTMLElement =>
+          target instanceof HTMLElement && target.hasAttribute("data-item-path"),
+      );
     const path = row?.dataset.itemPath ?? model.getFocusedPath();
-    const change = changes.find((c) => c.path === path);
+    const change = path ? changeIndex.get(path) : undefined;
     if (change) {
       void openGitDiff(repository, change, kind === "staged", pinned).catch(report);
     }
@@ -1368,6 +1458,7 @@ function GitChangesTree(
         model={model}
         className="git-file-tree flex-1 block min-h-[26px]"
         aria-label={`${kind} tree`}
+        data-multiple-selection={selectedPaths.length > 1 || undefined}
         style={
           {
             ...themeToTreeStyles(treeTheme),
@@ -1375,8 +1466,16 @@ function GitChangesTree(
             "--trees-font-size-override": "13px",
           } as CSSProperties
         }
-        onClick={(e) => open(e.nativeEvent)}
-        onDoubleClick={(e) => open(e.nativeEvent, true)}
+        onClick={(e) => {
+          if (!e.ctrlKey && !e.metaKey && !e.shiftKey) {
+            open(e.nativeEvent);
+          }
+        }}
+        onDoubleClick={(e) => {
+          if (!e.ctrlKey && !e.metaKey && !e.shiftKey) {
+            open(e.nativeEvent, true);
+          }
+        }}
         onKeyDown={(e) => {
           if (e.key === "Enter") {
             e.preventDefault();
@@ -1385,36 +1484,11 @@ function GitChangesTree(
         }}
       />
       {selectedFiles.length > 0 && (
-        <div
-          className={`git-tree-selection-actions flex shrink-0 items-center gap-[5px] py-[2px] px-2 text-[11px] text-muted ${gitStyles["git-tree-selection-actions"]}`}
-        >
-          <span className="truncate" title={selected}>
-            {selected}
-          </span>
-          <div className="actions flex items-center gap-[2px] shrink-0">
-            {selectedFiles.length === 1 && !selected.endsWith("/") && (
-              <IconButton
-                icon="go-to-file"
-                label={`Open Source ${selected}`}
-                onClick={() => void openGitSource(repository, selected).catch(report)}
-              />
-            )}
-            {kind !== "staged" && kind !== "conflicts" && (
-              <IconButton
-                icon="discard"
-                label={`Discard ${selected}`}
-                disabled={busy}
-                onClick={() => void run("discard", selectedFiles)}
-              />
-            )}
-            <IconButton
-              icon={kind === "staged" ? "remove" : "add"}
-              label={`${kind === "staged" ? "Unstage" : "Stage"} ${selected}`}
-              disabled={busy}
-              onClick={() => void run(kind === "staged" ? "unstage" : "stage", selectedFiles)}
-            />
-          </div>
-        </div>
+        <GitSelectionActions
+          {...props}
+          files={selectedFiles}
+          selectedPath={selectedPaths.length === 1 ? selectedPaths[0] : undefined}
+        />
       )}
     </div>
   );

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { filesUnder, groupChanges } from "./changes";
+import { filesForSelection, groupChanges } from "./changes";
 import type { GitChange } from "../types/types";
 
 const change = (path: string, patch: Partial<GitChange> = {}): GitChange => ({
@@ -35,8 +35,13 @@ describe("Git changes", () => {
   });
   it("directory actions only include actual descendants", () => {
     const changes = [change("src/a.txt"), change("src/deep/b.txt"), change("src-other/c.txt")];
-    expect(filesUnder(changes, "src/")).toEqual(changes.slice(0, 2));
-    expect(filesUnder(changes, "src/a.txt")).toEqual([changes[0]]);
+    expect(filesForSelection(changes, new Set(["src/"]))).toEqual(changes.slice(0, 2));
+    expect(filesForSelection(changes, new Set(["src/a.txt"]))).toEqual([changes[0]]);
+  });
+  it("includes a selected descendant only once when its parent is also selected", () => {
+    const changes = [change("a/first.txt"), change("a/deep/second.txt"), change("third.txt")];
+    const paths = new Set(["a/", "a/deep/", "a/deep/second.txt", "third.txt", "removed.txt"]);
+    expect(filesForSelection(changes, paths)).toEqual(changes);
   });
   it("keeps the two rename paths distinct when the worktree is renamed again", () => {
     const result = groupChanges([

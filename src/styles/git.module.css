@@ -111,7 +111,7 @@
 .git-change-section:has(> :global(.git-changes-list), > :global(.git-tree-group)) {
   min-height: 54px;
 }
-.git-change-section:has(:global(.git-tree-selection-actions)) {
+.git-change-section:has(:global(.git-selection-actions)) {
   min-height: 82px;
 }
 .git-changes-list:focus-visible {
@@ -128,11 +128,15 @@
 .git-file-row:hover {
   background: var(--lc-hover);
 }
-.git-file-row[aria-selected="true"] {
+.git-file-row[data-active-diff="true"] {
   background: var(--lc-selection-inactive);
 }
-.git-changes-list:focus .git-file-row[data-keyboard-cursor="true"] {
+.git-file-row[aria-selected="true"] {
   background: var(--lc-selection);
+}
+.git-changes-list:focus .git-file-row[data-keyboard-cursor="true"] {
+  outline: 1px solid var(--lc-focus);
+  outline-offset: -1px;
 }
 .git-file-name:global(.deleted) {
   text-decoration: line-through;
@@ -249,9 +253,6 @@
 .git-branch-row > button[aria-current="true"] > span:nth-child(2) {
   color: var(--lc-focus);
   font-weight: 700;
-}
-.git-tree-selection-actions > span {
-  flex: 1;
 }
 .git-diff-toolbar {
   padding: 0 8px 0 14px;

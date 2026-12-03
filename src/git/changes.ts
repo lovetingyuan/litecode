@@ -34,10 +34,24 @@ export function groupChanges(changes: GitChange[]) {
   }
   return groups;
 }
-export function filesUnder(changes: GitChange[], path: string) {
-  return path.endsWith("/")
-    ? changes.filter((c) => c.path.startsWith(path))
-    : changes.filter((c) => c.path === path);
+export function filesForSelection(changes: GitChange[], paths: ReadonlySet<string>): GitChange[] {
+  if (!paths.size) {
+    return [];
+  }
+  const includesDirectories = [...paths].some((path) => path.endsWith("/"));
+  return changes.filter(({ path }) => {
+    if (paths.has(path)) {
+      return true;
+    }
+    if (includesDirectories) {
+      for (let slash = path.indexOf("/"); slash !== -1; slash = path.indexOf("/", slash + 1)) {
+        if (paths.has(path.slice(0, slash + 1))) {
+          return true;
+        }
+      }
+    }
+    return false;
+  });
 }
 export function visibleRange(count: number, scroll: number, height: number, rowHeight = 26) {
   const first = Math.max(0, Math.floor(scroll / rowHeight) - 8);
