@@ -5,16 +5,17 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { commitWebUrl } from "../git/remotes";
 import { call, desktop, errorMessage } from "../core/bridge";
 import { models } from "../editor/documents";
-import {
-  blameAge,
-  blameRange,
-  blameRepository,
-  createBlameLoader,
-  type BlameResult,
-  type BlameTask,
-} from "../git/lineBlame";
+import { blameAge, blameRange, blameRepository, createBlameLoader } from "../git/lineBlame";
 import { useApp } from "../store/store";
-import type { Doc, GitBlameCommit, GitCommitDetails, GitFileBlame, GitInfo } from "../types/types";
+import type {
+  BlameResult,
+  BlameTask,
+  Doc,
+  GitBlameCommit,
+  GitCommitDetails,
+  GitFileBlame,
+  GitInfo,
+} from "../types/types";
 import { actionButtonClass, Icon, IconButton } from "./ui";
 
 export function GitLineStatus({ doc }: Readonly<{ doc?: Doc }>) {
@@ -90,7 +91,19 @@ export function GitLineStatus({ doc }: Readonly<{ doc?: Doc }>) {
     const timer = setInterval(() => setNow(Date.now()), 60_000);
     return () => clearInterval(timer);
   }, []);
-  const data = task && result?.task.key === task.key ? result.data : null;
+  const current = result?.task.key === task?.key ? result : null;
+  if (task && !current?.data && current?.task !== task) {
+    return (
+      <span
+        className={`status-item ${workbenchStyles["status-item"]} git-line-status`}
+        role="status"
+      >
+        <Icon name="loading" className="shrink-0 motion-safe:animate-spin" />
+        <span className="truncate">Loading commit…</span>
+      </span>
+    );
+  }
+  const data = current?.data;
   const range = data && blameRange(data.ranges, line);
   const repository = doc?.path
     ? blameRepository(doc.path, snapshot.repositories ?? [])?.repository.path

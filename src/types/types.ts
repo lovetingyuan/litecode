@@ -208,6 +208,8 @@ export type GitFileBlame = {
   ranges: GitBlameRange[];
   commits: Record<string, GitBlameCommit>;
 };
+export type BlameTask = { key: string; read: () => Promise<GitFileBlame | null> };
+export type BlameResult = { task: BlameTask; data: GitFileBlame | null } | null;
 export type GitOperation =
   | { kind: "stage" | "unstage"; paths: string[] }
   | { kind: "discard"; files: { path: string; stamp: string }[] }

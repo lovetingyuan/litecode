@@ -1,4 +1,4 @@
-import type { GitBlameRange, GitFileBlame, GitRepository } from "../types/types";
+import type { BlameResult, BlameTask, GitBlameRange, GitRepository } from "../types/types";
 
 const visible = (path: string) =>
   path
@@ -65,9 +65,6 @@ export function blameAge(seconds: number, now = Date.now()): string {
   return relativeTime.format(Math.trunc(elapsed / duration), unit);
 }
 
-export type BlameTask = { key: string; read: () => Promise<GitFileBlame | null> };
-export type BlameResult = { task: BlameTask; data: GitFileBlame } | null;
-
 // One request at a time. Pending edits replace each other while history is read.
 export function createBlameLoader(publish: (result: BlameResult) => void) {
   let latest: BlameTask | null = null;
@@ -86,11 +83,11 @@ export function createBlameLoader(publish: (result: BlameResult) => void) {
     try {
       const data = await task.read();
       if (request === generation) {
-        publish(data ? { task, data } : null);
+        publish({ task, data });
       }
     } catch {
       if (request === generation) {
-        publish(null);
+        publish({ task, data: null });
       }
     } finally {
       running = false;

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { blameRange, blameRepository, createBlameLoader, type BlameTask } from "./lineBlame";
-import type { GitFileBlame, GitRepository } from "../types/types";
+import { blameRange, blameRepository, createBlameLoader } from "./lineBlame";
+import type { BlameTask, GitFileBlame, GitRepository } from "../types/types";
 
 const repository = (path: string): GitRepository => ({
   path,
@@ -106,6 +106,7 @@ describe("blame request lifecycle", () => {
     loader.update(last);
     await vi.advanceTimersByTimeAsync(200);
     expect(last.read).not.toHaveBeenCalled();
+    expect(publish).toHaveBeenLastCalledWith(null);
     finish(data);
     await vi.advanceTimersByTimeAsync(0);
     expect(skipped.read).not.toHaveBeenCalled();
@@ -118,9 +119,10 @@ describe("blame request lifecycle", () => {
     vi.useFakeTimers();
     const publish = vi.fn();
     const loader = createBlameLoader(publish);
-    loader.update({ key: "file", read: () => Promise.reject(new Error("unavailable")) });
+    const failed = { key: "file", read: () => Promise.reject(new Error("unavailable")) };
+    loader.update(failed);
     await vi.advanceTimersByTimeAsync(200);
-    expect(publish).toHaveBeenLastCalledWith(null);
+    expect(publish).toHaveBeenLastCalledWith({ task: failed, data: null });
     let finish!: (value: GitFileBlame) => void;
     loader.update({
       key: "file",
@@ -168,7 +170,7 @@ describe("blame request lifecycle", () => {
     expect(publish).toHaveBeenLastCalledWith(null);
     loader.update(null);
   });
-  it("discards superseded responses with the same display key and clears a failed refresh", async () => {
+  it("discards superseded responses with the same display key and settles an unavailable refresh", async () => {
     vi.useFakeTimers();
     const publish = vi.fn();
     const loader = createBlameLoader(publish);
@@ -181,11 +183,12 @@ describe("blame request lifecycle", () => {
         }),
     });
     await vi.advanceTimersByTimeAsync(200);
-    loader.update({ key: "file", read: () => Promise.reject(new Error("unavailable")) });
+    const unavailable = { key: "file", read: () => Promise.resolve(null) };
+    loader.update(unavailable);
     publish.mockClear();
     finish(data);
     await vi.advanceTimersByTimeAsync(200);
-    expect(publish).toHaveBeenCalledExactlyOnceWith(null);
+    expect(publish).toHaveBeenCalledExactlyOnceWith({ task: unavailable, data: null });
     loader.update(null);
   });
 });
