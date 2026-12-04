@@ -325,10 +325,11 @@ function checkMoveFailures(firstMove: number) {
   }
 }
 
-export async function checkpoint(options: { waitForMoves?: boolean } = {}) {
+export async function checkpoint(options: { waitForMoves?: boolean; persist?: boolean } = {}) {
   if (!desktop) {
     return;
   }
+  const persist = options.persist ?? true;
   const firstMove = moveSequence;
   for (;;) {
     if (options.waitForMoves) {
@@ -344,7 +345,7 @@ export async function checkpoint(options: { waitForMoves?: boolean } = {}) {
     const moveVersion = moveSequence;
     const saveVersion = saveSequence;
     const snapshotDocs = useApp.getState().docs;
-    await syncDocumentSnapshot();
+    await syncDocumentSnapshot(persist);
     if (
       !options.waitForMoves ||
       (!documentMove &&
@@ -358,13 +359,13 @@ export async function checkpoint(options: { waitForMoves?: boolean } = {}) {
   }
 }
 
-async function syncDocumentSnapshot() {
-  await queueDocumentSnapshot(false);
+async function syncDocumentSnapshot(persist = true) {
+  await queueDocumentSnapshot(false, persist);
 }
 
 const backupDocuments = () => Object.values(useApp.getState().docs).filter((doc) => !doc.gitDiff);
 
-function queueDocumentSnapshot(automatic: boolean) {
+function queueDocumentSnapshot(automatic: boolean, persist = true) {
   const epoch = documentEpoch;
   checkpointQueue = checkpointQueue
     .catch(() => {})
@@ -376,16 +377,31 @@ function queueDocumentSnapshot(automatic: boolean) {
       if (automatic && documentMove) {
         return;
       }
-      const capturedDue = sessionBackupDue;
-      const snapshot = backups.capture(backupDocuments(), models, automatic);
-      await call<void>("sync_documents", { documents: snapshot.documents, session: session() });
-      snapshot.acknowledge();
-      backupRetryDelay = backupRetryAt = 0;
-      if (sessionBackupDue === capturedDue) {
-        sessionBackupDue = undefined;
+      const docs = backupDocuments();
+      if (!persist && !backups.hasUnsynced(docs, models)) {
+        scheduleBackup();
+        return;
       }
-      backups.noteChanges(backupDocuments(), models);
-      armBackupTimer();
+      const capturedDue = sessionBackupDue;
+      const snapshot = backups.capture(docs, models, automatic);
+      await call<void>(
+        "sync_documents",
+        persist
+          ? { documents: snapshot.documents, session: session() }
+          : { documents: snapshot.documents, session: session(), persist: false },
+      );
+      snapshot.acknowledge();
+      if (persist) {
+        backupRetryDelay = backupRetryAt = 0;
+        if (sessionBackupDue === capturedDue) {
+          sessionBackupDue = undefined;
+        }
+        backups.noteChanges(backupDocuments(), models);
+        armBackupTimer();
+      } else {
+        // Keep the idle backup timer armed so disk recovery persists asynchronously.
+        scheduleBackup();
+      }
     });
   return checkpointQueue;
 }

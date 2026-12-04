@@ -66,6 +66,26 @@ export class DocumentBackups {
     return Math.min(...[...this.pending.values()].map((pending) => pending.due));
   }
 
+  hasUnsynced(docs: Doc[], models: ReadonlyMap<string, editor.ITextModel>) {
+    if (docs.length !== this.confirmed.size) {
+      return true;
+    }
+    for (const doc of docs) {
+      const previous = this.confirmed.get(doc.id);
+      const model = models.get(doc.id);
+      if (
+        !previous ||
+        previous.model !== model ||
+        previous.metadata.version !== doc.version ||
+        previous.metadata.path !== doc.path ||
+        previous.metadata.dirty !== doc.dirty
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   capture(docs: Doc[], models: ReadonlyMap<string, editor.ITextModel>, automatic: boolean) {
     const epoch = this.epoch;
     const next = new Map<string, Confirmed>();

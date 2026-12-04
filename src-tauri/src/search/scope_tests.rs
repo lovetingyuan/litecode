@@ -48,7 +48,8 @@ async fn search(
 ) -> Result<(Vec<SearchMatch>, SearchBatch)> {
     let task = Arc::new(SearchTask {
         cancelled: AtomicBool::new(cancel_after == Some(0)),
-        acknowledged: AtomicU64::new(1_000_000),
+        acknowledged: std::sync::atomic::AtomicU64::new(1_000_000),
+        notify: tokio::sync::Notify::new(),
     });
     let received = Arc::new(Mutex::new(vec![]));
     let output = received.clone();
@@ -61,6 +62,7 @@ async fn search(
             .extend(serde_json::from_value::<Vec<SearchMatch>>(data["matches"].clone()).unwrap());
         if cancel_after.is_some_and(|limit| output.lock().unwrap().len() >= limit) {
             cancellation.cancelled.store(true, Ordering::Release);
+            cancellation.notify.notify_waiters();
         }
         Ok(())
     });
@@ -73,14 +75,11 @@ async fn search(
         cancelled: false,
         errors: vec![],
     };
-    let rg = test_rg_path();
     SearchRun {
-        rg: &rg,
         query,
         task: &task,
         channel: &channel,
         batch: &mut batch,
-        count: 0,
     }
     .search(Some(root), documents, settings, None)
     .await?;
@@ -109,7 +108,7 @@ async fn content_search_only_reports_text_files() {
     let root = directory.path();
     let late_nul = format!("needle\n{}\0\nneedle\n", "padding\n".repeat(20_000));
     fs::write(root.join("binary"), late_nul).unwrap();
-    let long_match = format!("needle{}\n\0\n", "a".repeat(MAX_EVENT_BYTES));
+    let long_match = format!("needle{}\n\0\n", "a".repeat(8 * 1024 * 1024));
     fs::write(root.join("binary-long-match"), long_match).unwrap();
     let encoded = format!("{}🙂needle\n", "a".repeat(4094));
     for (path, encoding) in [("utf16-le", "utf16le"), ("utf16-be", "utf16be")] {
@@ -299,7 +298,7 @@ async fn file_batches_remain_complete_and_cancelled_or_failed_scans_do_not_searc
 }
 
 #[test]
-fn patterns_do_not_match_workspace_ancestors_and_windows_batches_are_bounded() {
+fn patterns_do_not_match_workspace_ancestors() {
     let root = Path::new("C:/src");
     let filter = PathFilter::new(&query("src"), &json!({})).unwrap();
     assert!(
@@ -313,16 +312,4 @@ fn patterns_do_not_match_workspace_ancestors_and_windows_batches_are_bounded() {
             .accepts(&root.join("nested/src/a.ts"), Some(root))
             .unwrap()
     );
-    let mut command = Command::new("rg");
-    command.arg("needle");
-    let mut batch = PathBatch::new(&command);
-    let path = format!("./{}\".txt", "🙂 ".repeat(100));
-    while batch.fits(&path) {
-        batch.push(path.clone()).unwrap();
-    }
-    assert!(!batch.paths.is_empty());
-    assert!(batch.paths.len() < 512);
-    assert!(batch.push(path.clone()).is_err());
-    batch.clear();
-    assert!(batch.push(path).is_ok());
 }

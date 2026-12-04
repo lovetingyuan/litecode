@@ -1,8 +1,9 @@
+mod matcher;
 mod paths;
+mod scanner;
 #[cfg(test)]
 #[path = "search/scope_tests.rs"]
 mod scope_tests;
-mod text;
 
 use crate::sync::MutexExt;
 use crate::{
@@ -10,22 +11,21 @@ use crate::{
     media::media_type,
     state::{AppState, Mirror, SearchTask},
 };
-use paths::{CandidateFiles, PathBatch, PathFilter};
+use ignore::WalkState;
+use matcher::Matcher;
+use paths::{PathFilter, TargetScope};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
 };
 use tauri::{Manager, State, WebviewWindow, ipc::Channel};
-use tokio::{
-    io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
-    process::Command,
-};
+use tokio::sync::mpsc;
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -70,56 +70,20 @@ pub struct SearchBatch {
     pub errors: Vec<String>,
 }
 
+const MAX_RESULTS: usize = 20_000;
+const FIRST_FLUSH_MATCHES: usize = 64;
+const BATCH_FLUSH_MATCHES: usize = 512;
+const FIRST_FLUSH_MS: u64 = 16;
+const BATCH_FLUSH_MS: u64 = 40;
+const MAX_IN_FLIGHT_BATCHES: u64 = 6;
+const WORKER_CHANNEL_CAPACITY: usize = 128;
+
 fn key(label: &str, id: &str) -> String {
     format!("{label}/{id}")
 }
+
 fn normalized(path: &str) -> String {
     crate::file_moves::visible(Path::new(path)).to_lowercase()
-}
-
-pub fn rg_path(app: &tauri::AppHandle) -> PathBuf {
-    let executable = if cfg!(windows) { "rg.exe" } else { "rg" };
-    app.path()
-        .resource_dir()
-        .ok()
-        .map(|p| p.join("tools").join(executable))
-        .filter(|p| p.exists())
-        .unwrap_or_else(|| PathBuf::from("rg"))
-}
-
-#[cfg(test)]
-pub(crate) fn test_rg_path() -> PathBuf {
-    if cfg!(windows) {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tools/rg.exe")
-    } else {
-        PathBuf::from("rg")
-    }
-}
-
-fn add_arguments(command: &mut Command, query: &Query) {
-    command.args([
-        "--json",
-        "--line-buffered",
-        "--pcre2",
-        "--multiline",
-        "--line-number",
-        "--hidden",
-        "--color=never",
-        "--no-config",
-        "--max-filesize=20M",
-    ]);
-    if !query.case_sensitive {
-        command.arg("--ignore-case");
-    }
-    if !query.use_ignore {
-        command.arg("--no-ignore");
-    }
-    if query.follow_symlinks {
-        command.arg("--follow");
-    }
-    if let Some(encoding) = &query.encoding {
-        command.args(["--encoding", encoding]);
-    }
 }
 
 fn split_globs(value: &str) -> Vec<&str> {
@@ -182,138 +146,58 @@ pub fn byte_position(text: &str, offset: usize, start_line: usize) -> (usize, us
     (line, column)
 }
 
-const MAX_RESULTS: usize = 20_000;
-const MAX_EVENT_BYTES: usize = 8 * 1024 * 1024;
-
-fn parse_matches<'a>(
-    value: &'a serde_json::Value,
-    path: &'a str,
-    mirror: Option<&'a Mirror>,
+pub(super) struct Budget {
     limit: usize,
-) -> impl Iterator<Item = SearchMatch> + 'a {
-    let data = &value["data"];
-    let text = data["lines"]["text"].as_str().unwrap_or("");
-    let start_line = data["line_number"].as_u64().unwrap_or(1) as usize;
-    let (mut offset, mut line, mut column) = (0, start_line, 1);
-    let mut position = move |target: usize| {
-        let mut target = target.min(text.len());
-        while !text.is_char_boundary(target) {
-            target -= 1;
-        }
-        if target < offset {
-            (offset, line, column) = (0, start_line, 1);
-        }
-        for c in text[offset..target].chars() {
-            if c == '\n' {
-                line += 1;
-                column = 1;
-            } else {
-                column += c.len_utf16();
-            }
-        }
-        offset = target;
-        (line, column)
-    };
-    let mut preview_line = None;
-    let mut preview = String::new();
-    data["submatches"]
-        .as_array()
-        .filter(|_| value["type"] == "match" && data["lines"]["text"].is_string())
-        .into_iter()
-        .flatten()
-        .take(limit)
-        .map(move |m| {
-            let start = (m["start"].as_u64().unwrap_or(0) as usize).min(text.len());
-            let (line, column) = position(start);
-            let (end_line, end_column) = position(m["end"].as_u64().unwrap_or(0) as usize);
-            if preview_line != Some(line) {
-                let mut boundary = start;
-                while !text.is_char_boundary(boundary) {
-                    boundary -= 1;
-                }
-                let line_start = text[..boundary].rfind('\n').map_or(0, |i| i + 1);
-                preview = text[line_start..]
-                    .lines()
-                    .next()
-                    .unwrap_or("")
-                    .chars()
-                    .take(2000)
-                    .collect::<String>()
-                    .trim_end()
-                    .into();
-                preview_line = Some(line);
-            }
-            SearchMatch {
-                path: path.into(),
-                document_id: mirror.map(|d| d.id.clone()),
-                version: mirror.map(|d| d.version),
-                line,
-                column,
-                end_line,
-                end_column,
-                preview: preview.clone(),
-                matched: m["match"]["text"].as_str().unwrap_or("").into(),
-            }
-        })
+    count: AtomicUsize,
+    limited: AtomicBool,
+    task: Arc<SearchTask>,
 }
 
-async fn read_event(
-    reader: &mut (impl AsyncBufRead + Unpin),
-    task: &SearchTask,
-    skip_matches: bool,
-) -> Result<Option<Vec<u8>>> {
-    read_record(
-        reader,
-        task,
-        b'\n',
-        skip_matches.then_some(b"{\"type\":\"match\","),
-    )
-    .await
-}
-
-async fn read_record(
-    reader: &mut (impl AsyncBufRead + Unpin),
-    task: &SearchTask,
-    delimiter: u8,
-    skip_prefix: Option<&[u8]>,
-) -> Result<Option<Vec<u8>>> {
-    let mut bytes = vec![];
-    loop {
-        if task.cancelled.load(Ordering::Acquire) {
-            return Ok(None);
-        }
-        if skip_prefix.is_some_and(|prefix| bytes.starts_with(prefix)) {
-            // A rejected file's match may exceed the event limit on its own.
-            let chunk = tokio::select! {
-                chunk = reader.fill_buf() => chunk?,
-                _ = tokio::time::sleep(Duration::from_millis(40)) => continue,
-            };
-            let end = chunk.iter().position(|&byte| byte == delimiter);
-            let consumed = end.map_or(chunk.len(), |index| index + 1);
-            reader.consume(consumed);
-            if end.is_some() || consumed == 0 {
-                return Ok(Some(vec![]));
-            }
-            continue;
-        }
-        let limit = skip_prefix
-            .filter(|prefix| bytes.len() < prefix.len())
-            .map_or(MAX_EVENT_BYTES + 1, <[u8]>::len);
-        let mut bounded = (&mut *reader).take((limit - bytes.len()) as u64);
-        let read = tokio::select! {
-            read = bounded.read_until(delimiter, &mut bytes) => read?,
-            _ = tokio::time::sleep(Duration::from_millis(40)) => continue,
-        };
-        if bytes.len() > MAX_EVENT_BYTES {
-            return Err(AppError::new(
-                "searchLimit",
-                "A search result exceeded 8 MiB. Narrow the query or exclude files with very long lines.",
-            ));
-        }
-        if read == 0 || bytes.last() == Some(&delimiter) {
-            return Ok((!bytes.is_empty()).then_some(bytes));
+impl Budget {
+    fn new(limit: usize, task: Arc<SearchTask>) -> Self {
+        Self {
+            limit,
+            count: AtomicUsize::new(0),
+            limited: AtomicBool::new(false),
+            task,
         }
     }
+
+    pub(super) fn is_stopped(&self) -> bool {
+        self.limited.load(Ordering::Acquire) || self.task.cancelled.load(Ordering::Acquire)
+    }
+
+    fn is_limited(&self) -> bool {
+        self.limited.load(Ordering::Acquire)
+    }
+
+    fn remaining(&self) -> usize {
+        if self.is_stopped() {
+            return 0;
+        }
+        self.limit.saturating_sub(self.count.load(Ordering::Acquire))
+    }
+
+    /// Reserves slots for `matches`, truncating any overflow past `limit`.
+    /// Returns `true` when scanning should continue, `false` when stopped or capped.
+    fn take(&self, matches: &mut Vec<SearchMatch>) -> bool {
+        if matches.is_empty() {
+            return !self.is_stopped();
+        }
+        let before = self.count.fetch_add(matches.len(), Ordering::AcqRel);
+        let left = self.limit.saturating_sub(before);
+        if matches.len() < left {
+            return !self.is_stopped();
+        }
+        matches.truncate(left);
+        self.limited.store(true, Ordering::Release);
+        false
+    }
+}
+
+enum WorkerEvent {
+    Matches(Vec<SearchMatch>),
+    Error(String),
 }
 
 async fn send_batch(
@@ -321,14 +205,23 @@ async fn send_batch(
     channel: &Channel<SearchBatch>,
     batch: &mut SearchBatch,
 ) -> bool {
-    while batch.sequence > task.acknowledged.load(Ordering::Acquire) + 3 {
+    loop {
         if task.cancelled.load(Ordering::Acquire) {
             return false;
         }
-        tokio::time::sleep(Duration::from_millis(15)).await;
+        if batch.sequence <= task.acknowledged.load(Ordering::Acquire) + MAX_IN_FLIGHT_BATCHES {
+            break;
+        }
+        let notified = task.notify.notified();
+        if task.cancelled.load(Ordering::Acquire) {
+            return false;
+        }
+        if batch.sequence <= task.acknowledged.load(Ordering::Acquire) + MAX_IN_FLIGHT_BATCHES {
+            break;
+        }
+        notified.await;
     }
     if !batch.errors.is_empty() && !task.cancelled.load(Ordering::Acquire) {
-        // ripgrep diagnostics may echo the search pattern or source lines.
         crate::logging::error(
             "search_batch_failed",
             None,
@@ -350,244 +243,14 @@ async fn send_batch(
     true
 }
 
-async fn read_stream_event(
-    reader: &mut (impl AsyncBufRead + Unpin),
-    task: &SearchTask,
-    channel: &Channel<SearchBatch>,
-    batch: &mut SearchBatch,
-    flush: &mut tokio::time::Interval,
-    skip_matches: bool,
-) -> Result<Option<Vec<u8>>> {
-    // Keep the read alive across flushes so partially received JSON is preserved.
-    let event = read_event(reader, task, skip_matches);
-    tokio::pin!(event);
-    loop {
-        tokio::select! {
-            next = &mut event => return next,
-            _ = flush.tick() => {
-                if !batch.matches.is_empty() && !send_batch(task, channel, batch).await {
-                    task.cancelled.store(true, Ordering::Release);
-                    return Ok(None);
-                }
-            }
-        }
-    }
-}
-
 struct SearchRun<'a> {
-    rg: &'a Path,
     query: &'a Query,
     task: &'a Arc<SearchTask>,
     channel: &'a Channel<SearchBatch>,
     batch: &'a mut SearchBatch,
-    count: usize,
 }
 
 impl SearchRun<'_> {
-    fn command(&self) -> Command {
-        let mut command = Command::new(self.rg);
-        add_arguments(&mut command, self.query);
-        command
-            .arg("--")
-            .arg(crate::replacement::pattern(self.query));
-        command
-    }
-
-    async fn run_rg(
-        &mut self,
-        root: Option<&Path>,
-        mirror: Option<&Mirror>,
-        files: &[String],
-    ) -> Result<()> {
-        let mut command = self.command();
-        if let Some(root) = root {
-            command.current_dir(root);
-        }
-        if mirror.is_some() {
-            command.arg("-");
-        } else if files.is_empty() {
-            return Ok(());
-        } else {
-            command.args(files);
-        }
-        let Self {
-            task,
-            channel,
-            batch,
-            count,
-            ..
-        } = self;
-        command
-            .kill_on_drop(true)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null());
-        #[cfg(windows)]
-        command.creation_flags(0x08000000);
-        let mut child = command.spawn().map_err(|e| {
-            AppError::new(
-                "searchTool",
-                format!("Cannot start bundled ripgrep with PCRE2: {e}"),
-            )
-        })?;
-        if let Some(mirror) = mirror {
-            let mut stdin = child.stdin.take().unwrap();
-            let text = mirror.text.clone();
-            tokio::spawn(async move {
-                let _ = stdin.write_all(text.as_bytes()).await;
-            });
-        } else {
-            drop(child.stdin.take());
-        }
-        let mut reader = BufReader::new(child.stdout.take().unwrap());
-        let mut flush = tokio::time::interval(Duration::from_millis(40));
-        flush.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut match_path = mirror.map(|m| m.path.clone().unwrap_or_else(|| m.id.clone()));
-        loop {
-            let next = match read_stream_event(
-                &mut reader,
-                task,
-                channel,
-                batch,
-                &mut flush,
-                match_path.is_none(),
-            )
-            .await
-            {
-                Ok(next) => next,
-                Err(error) if error.code == "searchLimit" => {
-                    batch.limited = true;
-                    batch.errors.push(error.message);
-                    let _ = child.kill().await;
-                    break;
-                }
-                Err(error) => return Err(error),
-            };
-            if task.cancelled.load(Ordering::Acquire) {
-                let _ = child.kill().await;
-                break;
-            }
-            let Some(line) = next else { break };
-            if line.is_empty() {
-                continue;
-            }
-            let value: serde_json::Value = serde_json::from_slice(&line)?;
-            match value["type"].as_str() {
-                // ripgrep emits begin only when it has a result for this file.
-                Some("begin") if mirror.is_none() => {
-                    match_path = None;
-                    let Some(relative) = value["data"]["path"]["text"].as_str() else {
-                        continue;
-                    };
-                    let relative = relative.trim_start_matches(".\\").trim_start_matches("./");
-                    let path = root.unwrap().join(relative);
-                    let display = path.to_string_lossy().into_owned();
-                    let task = Arc::clone(task);
-                    let encoding = self.query.encoding.clone();
-                    let result = tauri::async_runtime::spawn_blocking(move || {
-                        text::is_text(&path, encoding.as_deref(), &task.cancelled)
-                    })
-                    .await
-                    .map_err(|error| AppError::new("searchTool", error.to_string()))?;
-                    match result {
-                        Ok(true) => match_path = Some(display),
-                        Ok(false) => {}
-                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                        Err(error) => batch.errors.push(format!("Cannot read {display}: {error}")),
-                    }
-                    continue;
-                }
-                Some("end") if mirror.is_none() => {
-                    match_path = None;
-                    continue;
-                }
-                Some("match") => {}
-                _ => continue,
-            }
-            let Some(path) = &match_path else { continue };
-            let matches = parse_matches(&value, path, mirror, MAX_RESULTS.saturating_sub(*count));
-            for m in matches {
-                if task.cancelled.load(Ordering::Acquire) {
-                    let _ = child.kill().await;
-                    break;
-                }
-                *count += 1;
-                batch.matches.push(m);
-                if *count >= MAX_RESULTS {
-                    batch.limited = true;
-                    let _ = child.kill().await;
-                    break;
-                }
-                if batch.matches.len() >= 64 && !send_batch(task, channel, batch).await {
-                    task.cancelled.store(true, Ordering::Release);
-                    let _ = child.kill().await;
-                    return Ok(());
-                }
-            }
-            if batch.limited {
-                break;
-            }
-        }
-        let status = child.wait().await?;
-        if !status.success()
-            && status.code() != Some(1)
-            && !task.cancelled.load(Ordering::Acquire)
-            && !batch.limited
-        {
-            batch
-                .errors
-                .push(format!("The search could not finish ({status})."));
-        }
-        Ok(())
-    }
-
-    #[allow(clippy::too_many_arguments)] // Each scan shares one query's scope, documents, and streaming state.
-    async fn scan(
-        &mut self,
-        root: &Path,
-        filter_root: Option<&Path>,
-        filter: &PathFilter,
-        settings: &serde_json::Value,
-        documents: &HashMap<String, &Mirror>,
-        allowed: Option<&HashSet<String>>,
-        disk: bool,
-    ) -> Result<()> {
-        if self.task.cancelled.load(Ordering::Acquire) || self.batch.limited {
-            return Ok(());
-        }
-        let settings = paths::enumeration_settings(self.query, settings);
-        let mut candidates = CandidateFiles::start(self.rg, root, &settings)?;
-        let mut files = PathBatch::new(&self.command());
-        while !self.task.cancelled.load(Ordering::Acquire) && !self.batch.limited {
-            let Some(relative) = candidates.next(self.task).await? else {
-                break;
-            };
-            let path = root.join(&relative);
-            let key = normalized(&path.to_string_lossy());
-            if allowed.is_some_and(|a| !a.contains(&key)) || !filter.accepts(&path, filter_root)? {
-                continue;
-            }
-            if let Some(mirror) = documents.get(&key) {
-                self.run_rg(Some(root), Some(mirror), &[]).await?;
-            } else if disk && media_type(&path).is_none_or(|(kind, _)| kind.is_text()) {
-                // Prefix prevents a file named '-' from being interpreted as stdin.
-                let relative = format!("./{relative}");
-                if !files.fits(&relative) {
-                    self.run_rg(Some(root), None, &files.paths).await?;
-                    files.clear();
-                    if self.task.cancelled.load(Ordering::Acquire) || self.batch.limited {
-                        break;
-                    }
-                }
-                files.push(relative)?;
-            }
-        }
-        if !self.task.cancelled.load(Ordering::Acquire) && !self.batch.limited {
-            self.run_rg(Some(root), None, &files.paths).await?;
-        }
-        Ok(())
-    }
-
     async fn search(
         &mut self,
         root: Option<&Path>,
@@ -595,74 +258,364 @@ impl SearchRun<'_> {
         settings: &serde_json::Value,
         allowed: Option<&HashSet<String>>,
     ) -> Result<()> {
-        // Validate even when the scope contains no files to pass to ripgrep.
-        pcre2::bytes::RegexBuilder::new()
-            .utf(true)
-            .ucp(true)
-            .multi_line(true)
-            .caseless(!self.query.case_sensitive)
-            .build(&crate::replacement::pattern(self.query))
-            .map_err(|e| AppError::new("regex", e.to_string()))?;
-        let filter = PathFilter::new(self.query, settings)?;
-        let documents_by_path: HashMap<_, _> = documents
+        let matcher = Matcher::new(self.query)?;
+        let filter = Arc::new(PathFilter::new(self.query, settings)?);
+        let enum_settings = paths::enumeration_settings(self.query, settings);
+
+        let documents_by_path: HashMap<String, Mirror> = documents
             .iter()
-            .filter_map(|m| m.path.as_deref().map(|p| (normalized(p), m)))
+            .filter_map(|m| m.path.as_deref().map(|p| (normalized(p), m.clone())))
             .collect();
-        if let Some(root) = root
+
+        // Validate the workspace root eagerly before spawning workers so missing
+        // directories return an error even if cancellation or empty scope occurs.
+        let workspace_walker = if let Some(root) = root
             && (!self.query.open_only || !documents_by_path.is_empty())
         {
-            self.scan(
+            Some(build_scoped_walker(
                 root,
-                Some(root),
-                &filter,
-                settings,
+                &enum_settings,
                 &documents_by_path,
                 allowed,
                 !self.query.open_only,
-            )
-            .await?;
+            )?)
+        } else {
+            None
+        };
+
+        if self.task.cancelled.load(Ordering::Acquire) {
+            return Ok(());
         }
-        // Outside-workspace tabs retain their existing scope, without searching other disk files.
-        let external_roots: BTreeSet<_> = documents
+
+        let external_roots: Vec<PathBuf> = documents
             .iter()
             .filter_map(|m| m.path.as_deref())
             .filter(|p| root.is_none_or(|r| !crate::file_moves::within(Path::new(p), r)))
             .filter_map(|p| Path::new(p).parent().map(Path::to_path_buf))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
             .collect();
-        for external in external_roots {
-            if self.task.cancelled.load(Ordering::Acquire) || self.batch.limited {
+        let untitled: Vec<Mirror> = documents
+            .iter()
+            .filter(|m| m.path.is_none())
+            .cloned()
+            .collect();
+
+        let budget = Arc::new(Budget::new(MAX_RESULTS, Arc::clone(self.task)));
+        let (tx, mut rx) = mpsc::channel::<WorkerEvent>(WORKER_CHANNEL_CAPACITY);
+
+        let worker_budget = Arc::clone(&budget);
+        let worker_root = root.map(Path::to_path_buf);
+        let worker_allowed = allowed.cloned().map(Arc::new);
+        let worker_encoding = self.query.encoding.clone();
+        let worker_disk = !self.query.open_only;
+        let worker_documents = Arc::new(documents_by_path);
+
+        let handle = tauri::async_runtime::spawn_blocking(move || -> Result<()> {
+            if let Some(root) = worker_root.as_deref()
+                && let Some(Some(walker)) = workspace_walker
+            {
+                run_parallel_walk(
+                    walker,
+                    root,
+                    Some(root),
+                    &filter,
+                    &matcher,
+                    &worker_documents,
+                    worker_allowed.as_deref(),
+                    worker_encoding.as_deref(),
+                    worker_disk,
+                    &worker_budget,
+                    &tx,
+                );
+            }
+
+            for external in &external_roots {
+                if worker_budget.is_stopped() {
+                    break;
+                }
+                let external_docs: HashMap<String, Mirror> = worker_documents
+                    .iter()
+                    .filter(|(_, m)| {
+                        m.path
+                            .as_ref()
+                            .is_some_and(|p| Path::new(p).parent() == Some(external.as_path()))
+                    })
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
+                if external_docs.is_empty() {
+                    continue;
+                }
+                if let Ok(Some(walker)) = build_scoped_walker(
+                    external,
+                    &enum_settings,
+                    &external_docs,
+                    worker_allowed.as_deref(),
+                    false,
+                ) {
+                    let external_docs = Arc::new(external_docs);
+                    run_parallel_walk(
+                        walker,
+                        external,
+                        worker_root.as_deref(),
+                        &filter,
+                        &matcher,
+                        &external_docs,
+                        worker_allowed.as_deref(),
+                        worker_encoding.as_deref(),
+                        false,
+                        &worker_budget,
+                        &tx,
+                    );
+                }
+            }
+
+            if !untitled.is_empty() && worker_allowed.is_none() && !worker_budget.is_stopped() {
+                let worker = scanner::Worker::new(&matcher);
+                for mirror in &untitled {
+                    if worker_budget.is_stopped() {
+                        break;
+                    }
+                    if filter.accepts(Path::new(&mirror.id), None)? {
+                        let limit = worker_budget.remaining();
+                        if limit == 0 {
+                            break;
+                        }
+                        let mut hits =
+                            worker.search_mirror(mirror, &mirror.id, limit, &worker_budget)?;
+                        let keep_going = worker_budget.take(&mut hits);
+                        if !hits.is_empty() && tx.blocking_send(WorkerEvent::Matches(hits)).is_err()
+                        {
+                            break;
+                        }
+                        if !keep_going {
+                            break;
+                        }
+                    }
+                }
+            }
+            Ok(())
+        });
+
+        let mut flush = tokio::time::interval(Duration::from_millis(FIRST_FLUSH_MS));
+        flush.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        // Consume the immediate tick so the first timed flush fires after FIRST_FLUSH_MS.
+        flush.tick().await;
+        let mut flushed_first = false;
+
+        loop {
+            if self.task.cancelled.load(Ordering::Acquire) {
                 break;
             }
-            let external_documents = documents_by_path
-                .iter()
-                .filter(|(_, m)| {
-                    m.path
-                        .as_ref()
-                        .is_some_and(|p| Path::new(p).parent() == Some(external.as_path()))
-                })
-                .map(|(path, mirror)| (path.clone(), *mirror))
-                .collect();
-            self.scan(
-                &external,
-                root,
-                &filter,
-                settings,
-                &external_documents,
-                allowed,
-                false,
-            )
-            .await?;
-        }
-        for mirror in documents.iter().filter(|m| m.path.is_none()) {
-            if self.task.cancelled.load(Ordering::Acquire) || self.batch.limited {
+            let event = tokio::select! {
+                event = rx.recv() => event,
+                _ = flush.tick() => {
+                    if !self.batch.matches.is_empty() || !self.batch.errors.is_empty() {
+                        if !send_batch(self.task, self.channel, self.batch).await {
+                            self.task.cancelled.store(true, Ordering::Release);
+                            break;
+                        }
+                        if !flushed_first {
+                            flushed_first = true;
+                            flush = tokio::time::interval(Duration::from_millis(BATCH_FLUSH_MS));
+                            flush.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                            flush.tick().await;
+                        }
+                    }
+                    continue;
+                }
+            };
+            let Some(event) = event else {
                 break;
+            };
+            match event {
+                WorkerEvent::Matches(hits) => {
+                    self.batch.matches.extend(hits);
+                }
+                WorkerEvent::Error(error) => {
+                    self.batch.errors.push(error);
+                }
             }
-            if allowed.is_none() && filter.accepts(Path::new(&mirror.id), None)? {
-                self.run_rg(root, Some(mirror), &[]).await?;
+            let threshold = if flushed_first {
+                BATCH_FLUSH_MATCHES
+            } else {
+                FIRST_FLUSH_MATCHES
+            };
+            if self.batch.matches.len() >= threshold {
+                if !send_batch(self.task, self.channel, self.batch).await {
+                    self.task.cancelled.store(true, Ordering::Release);
+                    break;
+                }
+                if !flushed_first {
+                    flushed_first = true;
+                    flush = tokio::time::interval(Duration::from_millis(BATCH_FLUSH_MS));
+                    flush.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                    flush.tick().await;
+                }
             }
         }
-        Ok(())
+
+        // Dropping the receiver immediately unblocks any worker awaiting `blocking_send`.
+        drop(rx);
+        let worker_result = handle
+            .await
+            .map_err(|error| AppError::new("searchTool", error.to_string()))?;
+        if budget.is_limited() {
+            self.batch.limited = true;
+        }
+        worker_result
     }
+}
+
+fn build_scoped_walker(
+    root: &Path,
+    settings: &serde_json::Value,
+    documents: &HashMap<String, Mirror>,
+    allowed: Option<&HashSet<String>>,
+    disk: bool,
+) -> Result<Option<ignore::WalkBuilder>> {
+    let mut builder = crate::quick_files::build_walker(root, settings)?;
+    if !disk {
+        let keys: Vec<&String> = documents
+            .keys()
+            .filter(|k| allowed.is_none_or(|a| a.contains(*k)))
+            .collect();
+        let scope = TargetScope::from_normalized_keys(keys);
+        if scope.is_empty() {
+            return Ok(None);
+        }
+        builder.filter_entry(move |entry| scope.allows(entry));
+    } else if let Some(allowed) = allowed {
+        let scope = TargetScope::from_normalized_keys(allowed.iter());
+        if scope.is_empty() {
+            return Ok(None);
+        }
+        builder.filter_entry(move |entry| scope.allows(entry));
+    }
+    Ok(Some(builder))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_parallel_walk(
+    walker: ignore::WalkBuilder,
+    walk_root: &Path,
+    filter_root: Option<&Path>,
+    filter: &Arc<PathFilter>,
+    matcher: &Matcher,
+    documents: &Arc<HashMap<String, Mirror>>,
+    allowed: Option<&HashSet<String>>,
+    encoding: Option<&str>,
+    disk: bool,
+    budget: &Arc<Budget>,
+    tx: &mpsc::Sender<WorkerEvent>,
+) {
+    let same_root = filter_root == Some(walk_root);
+    let has_mirrors_or_allowed = !documents.is_empty() || allowed.is_some();
+
+    walker.build_parallel().run(|| {
+        let mut worker = scanner::Worker::new(matcher);
+        let filter = Arc::clone(filter);
+        let documents = Arc::clone(documents);
+        let budget = Arc::clone(budget);
+        let tx = tx.clone();
+
+        Box::new(move |entry| {
+            if budget.is_stopped() {
+                return WalkState::Quit;
+            }
+            let Ok(entry) = entry else {
+                return WalkState::Continue;
+            };
+            if entry.depth() == 0 || !entry.file_type().is_some_and(|ft| ft.is_file()) {
+                return WalkState::Continue;
+            }
+            let path = entry.path();
+
+            let accepted = if same_root {
+                if filter.is_trivial_for_walk() {
+                    Ok(true)
+                } else if let Ok(rel) = path.strip_prefix(walk_root) {
+                    let mut rel_str = rel.to_string_lossy().into_owned();
+                    if cfg!(windows) && rel_str.contains('\\') {
+                        rel_str = rel_str.replace('\\', "/");
+                    }
+                    filter.accepts_walked(path, &rel_str, walk_root)
+                } else {
+                    filter.accepts(path, filter_root)
+                }
+            } else {
+                filter.accepts(path, filter_root)
+            };
+            match accepted {
+                Ok(true) => {}
+                Ok(false) => return WalkState::Continue,
+                Err(error) => {
+                    let _ = tx.blocking_send(WorkerEvent::Error(format!(
+                        "Cannot inspect {}: {}",
+                        path.display(),
+                        error.message
+                    )));
+                    return WalkState::Continue;
+                }
+            }
+
+            let mirror = if has_mirrors_or_allowed {
+                let key = normalized(&path.to_string_lossy());
+                if allowed.is_some_and(|a| !a.contains(&key)) {
+                    return WalkState::Continue;
+                }
+                documents.get(&key)
+            } else {
+                None
+            };
+
+            let limit = budget.remaining();
+            if limit == 0 {
+                return WalkState::Quit;
+            }
+
+            let found = if let Some(mirror) = mirror {
+                let display = mirror.path.as_deref().unwrap_or(&mirror.id);
+                worker.search_mirror(mirror, display, limit, &budget)
+            } else if disk {
+                if media_type(path).is_some_and(|(kind, _)| !kind.is_text()) {
+                    return WalkState::Continue;
+                }
+                worker.search_file(path, encoding, limit, &budget)
+            } else {
+                return WalkState::Continue;
+            };
+
+            match found {
+                Ok(mut hits) => {
+                    if hits.is_empty() {
+                        return if budget.is_stopped() {
+                            WalkState::Quit
+                        } else {
+                            WalkState::Continue
+                        };
+                    }
+                    let keep_going = budget.take(&mut hits);
+                    if !hits.is_empty() && tx.blocking_send(WorkerEvent::Matches(hits)).is_err() {
+                        return WalkState::Quit;
+                    }
+                    if keep_going {
+                        WalkState::Continue
+                    } else {
+                        WalkState::Quit
+                    }
+                }
+                Err(error) => {
+                    let _ = tx.blocking_send(WorkerEvent::Error(format!(
+                        "Cannot read {}: {}",
+                        path.display(),
+                        error.message
+                    )));
+                    WalkState::Continue
+                }
+            }
+        })
+    });
 }
 
 #[tauri::command]
@@ -691,10 +644,7 @@ pub async fn search_start(
             w.repositories.clone(),
         )
     };
-    let task = Arc::new(SearchTask {
-        cancelled: AtomicBool::new(false),
-        acknowledged: AtomicU64::new(0),
-    });
+    let task = Arc::new(SearchTask::default());
     let task_key = key(window.label(), &request_id);
     {
         let mut tasks = state.searches.lock_recover();
@@ -746,9 +696,10 @@ pub async fn search_start(
             None
         };
         let settings_root = root.clone();
+        let settings_app = app.clone();
         let settings = tauri::async_runtime::spawn_blocking(move || {
             let mut warnings = vec![];
-            let settings = crate::configuration::load_settings(
+            let settings = settings_app.state::<AppState>().settings_cache.load(
                 &settings_path,
                 settings_root.as_deref(),
                 &mut warnings,
@@ -759,14 +710,11 @@ pub async fn search_start(
         match settings {
             Ok((settings, warnings)) => {
                 batch.errors.extend(warnings);
-                let rg = rg_path(&app);
                 let mut run = SearchRun {
-                    rg: &rg,
                     query: &query,
                     task: &task,
                     channel: &on_batch,
                     batch: &mut batch,
-                    count: 0,
                 };
                 if let Err(e) = run
                     .search(root.as_deref(), &documents, &settings, allowed.as_ref())
@@ -820,6 +768,7 @@ pub fn search_ack(
         .get(&key(window.label(), &request_id))
     {
         task.acknowledged.fetch_max(sequence, Ordering::Release);
+        task.notify.notify_waiters();
     }
 }
 
@@ -831,12 +780,30 @@ pub fn search_cancel(window: WebviewWindow, state: State<'_, AppState>, request_
         .get(&key(window.label(), &request_id))
     {
         task.cancelled.store(true, Ordering::Release);
+        task.notify.notify_waiters();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_query(text: &str) -> Query {
+        Query {
+            text: text.into(),
+            case_sensitive: true,
+            whole_word: false,
+            regex: false,
+            include: String::new(),
+            exclude: String::new(),
+            use_ignore: true,
+            open_only: false,
+            changed_only: false,
+            follow_symlinks: false,
+            encoding: None,
+            context: 0,
+        }
+    }
 
     #[test]
     fn normalized_unc_paths_match_display_paths_and_remain_absolute() {
@@ -855,130 +822,59 @@ mod tests {
     }
 
     #[test]
-    fn dense_results_are_lazy_bounded_and_keep_utf16_multiline_positions() {
+    fn dense_results_are_bounded_and_keep_utf16_multiline_positions() {
+        let task = Arc::new(SearchTask::default());
+        let budget = Budget::new(MAX_RESULTS, task);
+
         let text = "🙂a ".repeat(25_000);
-        let submatches: Vec<_> = (0..25_000)
-            .map(|i| serde_json::json!({"start": i*6+4, "end": i*6+5, "match": {"text": "a"}}))
-            .collect();
-        let value = serde_json::json!({"type": "match", "data": {"lines": {"text": text}, "line_number": 3, "submatches": submatches}});
-        assert_eq!(parse_matches(&value, "dense.txt", None, 0).count(), 0);
-        let mut results = parse_matches(&value, "dense.txt", None, MAX_RESULTS);
-        assert_eq!(results.next().unwrap().column, 3);
+        let mirror: Mirror = serde_json::from_value(serde_json::json!({
+            "id": "dense.txt", "path": null, "text": text, "version": 1,
+            "revision": null, "encoding": "utf-8", "dirty": true
+        }))
+        .unwrap();
+        let matcher = Matcher::new(&test_query("a")).unwrap();
+        let worker = scanner::Worker::new(&matcher);
+        assert_eq!(
+            worker
+                .search_mirror(&mirror, "dense.txt", 0, &budget)
+                .unwrap()
+                .len(),
+            0
+        );
+        let results = worker
+            .search_mirror(&mirror, "dense.txt", MAX_RESULTS, &budget)
+            .unwrap();
+        assert_eq!(results.len(), MAX_RESULTS);
+        assert_eq!(results[0].column, 3);
         let last = results.last().unwrap();
-        assert_eq!((last.line, last.column), (3, (MAX_RESULTS - 1) * 4 + 3));
-        assert_eq!(parse_matches(&value, "dense.txt", None, 17).count(), 17);
-        let value = serde_json::json!({"type":"match","data":{"lines":{"text":"中文🙂x\r\nsecond"},"line_number":4,"submatches":[{"start":6,"end":15,"match":{"text":"🙂x\r\nse"}},{"start":15,"end":18,"match":{"text":"con"}}]}});
-        for result in parse_matches(&value, "multi.txt", None, 20) {
-            let start = value["data"]["submatches"]
-                .as_array()
+        assert_eq!((last.line, last.column), (1, (MAX_RESULTS - 1) * 4 + 3));
+        assert_eq!(
+            worker
+                .search_mirror(&mirror, "dense.txt", 17, &budget)
                 .unwrap()
-                .iter()
-                .find(|m| m["match"]["text"] == result.matched)
-                .unwrap();
-            let text = value["data"]["lines"]["text"].as_str().unwrap();
-            assert_eq!(
-                (result.line, result.column),
-                byte_position(text, start["start"].as_u64().unwrap() as usize, 4)
-            );
-            assert_eq!(
-                (result.end_line, result.end_column),
-                byte_position(text, start["end"].as_u64().unwrap() as usize, 4)
-            );
-        }
-    }
+                .len(),
+            17
+        );
 
-    #[tokio::test]
-    async fn sparse_batches_flush_before_eof_without_losing_partial_events() {
-        let task = SearchTask {
-            cancelled: AtomicBool::new(false),
-            acknowledged: AtomicU64::new(0),
-        };
-        let (sent, mut received) = tokio::sync::mpsc::unbounded_channel();
-        let channel = Channel::new(move |message| {
-            sent.send(message.deserialize::<serde_json::Value>().unwrap())
-                .unwrap();
-            Ok(())
-        });
-        let value = serde_json::json!({"type":"match","data":{"lines":{"text":"a"},"line_number":1,"submatches":[{"start":0,"end":1,"match":{"text":"a"}}]}});
-        let mut batch = SearchBatch {
-            request_id: "stream".into(),
-            sequence: 1,
-            matches: parse_matches(&value, "a.txt", None, MAX_RESULTS).collect(),
-            done: false,
-            limited: false,
-            cancelled: false,
-            errors: vec![],
-        };
-        let (mut writer, input) = tokio::io::duplex(64);
-        let mut reader = BufReader::new(input);
-        let mut flush = tokio::time::interval(Duration::from_millis(40));
-        // Consume the immediate tick so this exercises a timed flush.
-        flush.tick().await;
-        writer.write_all(b"{\"type\":").await.unwrap();
-        {
-            let next =
-                read_stream_event(&mut reader, &task, &channel, &mut batch, &mut flush, false);
-            tokio::pin!(next);
-            tokio::select! {
-                event = &mut next => panic!("read finished before the rest of the event: {event:?}"),
-                message = tokio::time::timeout(Duration::from_secs(2), received.recv()) => {
-                    let message = message.unwrap().unwrap();
-                    assert_eq!(message["matches"].as_array().unwrap().len(), 1);
-                    assert_eq!(message["sequence"], 1);
-                    assert_eq!(message["done"], false);
-                }
-            }
-            writer.write_all(b"\"end\"}\n").await.unwrap();
-            assert_eq!(next.await.unwrap().unwrap(), b"{\"type\":\"end\"}\n");
-        }
-        assert!(batch.matches.is_empty());
-        assert_eq!(batch.sequence, 2);
-        assert!(received.try_recv().is_err());
-    }
-
-    #[tokio::test]
-    async fn oversized_events_are_bounded_and_cancelled_reads_stop() {
-        let task = SearchTask {
-            cancelled: AtomicBool::new(false),
-            acknowledged: AtomicU64::new(0),
-        };
-        let bytes = vec![b'a'; MAX_EVENT_BYTES + 100];
-        let mut reader = BufReader::new(bytes.as_slice());
+        let multi_text = "中文🙂x\r\nsecond";
+        let multi_mirror: Mirror = serde_json::from_value(serde_json::json!({
+            "id": "multi.txt", "path": null, "text": multi_text, "version": 2,
+            "revision": null, "encoding": "utf-8", "dirty": true
+        }))
+        .unwrap();
+        let matcher = Matcher::new(&test_query("🙂x\nse")).unwrap();
+        let worker = scanner::Worker::new(&matcher);
+        let matches = worker
+            .search_mirror(&multi_mirror, "multi.txt", 20, &budget)
+            .unwrap();
+        assert_eq!(matches.len(), 1);
+        let result = &matches[0];
+        let start = multi_text.find("🙂x\r\nse").unwrap();
+        let end = start + "🙂x\r\nse".len();
+        assert_eq!((result.line, result.column), byte_position(multi_text, start, 1));
         assert_eq!(
-            read_event(&mut reader, &task, false)
-                .await
-                .unwrap_err()
-                .code,
-            "searchLimit"
-        );
-        task.cancelled.store(true, Ordering::Release);
-        assert!(
-            read_event(&mut reader, &task, false)
-                .await
-                .unwrap()
-                .is_none()
-        );
-        task.cancelled.store(false, Ordering::Release);
-        let mut reader = BufReader::new(&b"one\ntwo"[..]);
-        assert_eq!(
-            read_event(&mut reader, &task, false)
-                .await
-                .unwrap()
-                .unwrap(),
-            b"one\n"
-        );
-        assert_eq!(
-            read_event(&mut reader, &task, false)
-                .await
-                .unwrap()
-                .unwrap(),
-            b"two"
-        );
-        assert!(
-            read_event(&mut reader, &task, false)
-                .await
-                .unwrap()
-                .is_none()
+            (result.end_line, result.end_column),
+            byte_position(multi_text, end, 1)
         );
     }
 
@@ -988,6 +884,7 @@ mod tests {
         assert_eq!(byte_position(s, "中文🙂".len(), 4), (4, 5));
         assert_eq!(byte_position(s, "中文🙂x\r\nsec".len(), 4), (5, 4));
     }
+
     #[test]
     fn comma_lists_keep_brace_alternations() {
         assert_eq!(

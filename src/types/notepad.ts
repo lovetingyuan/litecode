@@ -55,6 +55,22 @@ export type NotepadEvent = {
 
 export type NotepadSort = "manual" | "updated" | "created" | "title";
 
+export type NotepadEol = "LF" | "CRLF";
+
+export type NotepadClipboardRange = {
+  startLineNumber: number;
+  startColumn: number;
+  endLineNumber: number;
+  endColumn: number;
+};
+
+export type NotepadClipboardModel = {
+  getEOL(): string;
+  getLineMinColumn(lineNumber: number): number;
+  getLineMaxColumn(lineNumber: number): number;
+  getValueInRange(range: NotepadClipboardRange): string;
+};
+
 export type NotepadDropPosition = "before" | "after";
 
 export type NotepadDropIndicator = {

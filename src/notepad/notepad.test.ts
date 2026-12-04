@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { NoteMeta, NotepadSnapshot } from "../types/notepad";
+import type { NoteMeta, NotepadClipboardModel, NotepadSnapshot } from "../types/notepad";
 import { computeTextStats, displayNoteName, parseTitleAndFormat, sortNotes } from "./formats";
 import {
   canReorderNotes,
@@ -13,6 +13,7 @@ import {
   syncTabsToNoteOrder,
 } from "./state";
 import { extractPastedImage, resolvePastedImageMeta } from "./pastedImage";
+import { detectNoteEol, extractEditorClipboardText } from "./eol";
 
 function makeNote(overrides: Partial<NoteMeta> & { id: string }): NoteMeta {
   return {
@@ -198,5 +199,66 @@ describe("notepad pasted image extraction", () => {
 
     const emptyFile = new File([], "empty.png", { type: "image/png" });
     expect(resolvePastedImageMeta(emptyFile, fixedDate)).toBeNull();
+  });
+});
+
+describe("notepad EOL detection and clipboard extraction", () => {
+  function makeModel(lines: readonly string[], eol: "\n" | "\r\n"): NotepadClipboardModel {
+    return {
+      getEOL: () => eol,
+      getLineMinColumn: () => 1,
+      getLineMaxColumn: (line) => (lines[line - 1]?.length ?? 0) + 1,
+      getValueInRange: (range) => {
+        if (range.startLineNumber === range.endLineNumber) {
+          return (lines[range.startLineNumber - 1] ?? "").slice(
+            range.startColumn - 1,
+            range.endColumn - 1,
+          );
+        }
+        const slice: string[] = [];
+        for (let line = range.startLineNumber; line <= range.endLineNumber; line++) {
+          const text = lines[line - 1] ?? "";
+          if (line === range.startLineNumber) {
+            slice.push(text.slice(range.startColumn - 1));
+          } else if (line === range.endLineNumber) {
+            slice.push(text.slice(0, range.endColumn - 1));
+          } else {
+            slice.push(text);
+          }
+        }
+        return slice.join(eol);
+      },
+    };
+  }
+
+  it("defaults empty and LF notes to LF and detects existing CRLF notes", () => {
+    expect(detectNoteEol("")).toBe("LF");
+    expect(detectNoteEol("single line")).toBe("LF");
+    expect(detectNoteEol("a\nb")).toBe("LF");
+    expect(detectNoteEol("a\r\nb")).toBe("CRLF");
+  });
+
+  it("extracts multi-line, multi-cursor, and empty-line selections using model LF", () => {
+    const model = makeModel(["first", "second", "third"], "\n");
+    expect(
+      extractEditorClipboardText(model, [
+        { startLineNumber: 1, startColumn: 1, endLineNumber: 2, endColumn: 7 },
+      ]),
+    ).toBe("first\nsecond");
+
+    // Empty selection copies the full line with trailing model EOL when enabled.
+    expect(
+      extractEditorClipboardText(model, [
+        { startLineNumber: 2, startColumn: 3, endLineNumber: 2, endColumn: 3 },
+      ]),
+    ).toBe("second\n");
+
+    // Unsorted multi-cursor selections are ordered and joined with model EOL.
+    expect(
+      extractEditorClipboardText(model, [
+        { startLineNumber: 3, startColumn: 1, endLineNumber: 3, endColumn: 6 },
+        { startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 6 },
+      ]),
+    ).toBe("first\nthird");
   });
 });

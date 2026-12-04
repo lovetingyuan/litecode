@@ -729,7 +729,7 @@ function SearchEditorBar({ id, query }: Readonly<{ id: string; query: Query }>) 
     const matches: SearchMatch[] = [];
     const requestId = crypto.randomUUID();
     current.current = requestId;
-    await checkpoint();
+    await checkpoint({ persist: false });
     patchDoc(id, { searchQuery: next });
     const onBatch = channel((batch) => {
       if (current.current !== requestId) {

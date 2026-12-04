@@ -1,6 +1,73 @@
 use crate::files;
+use crate::sync::MutexExt;
 use serde_json::Value;
-use std::{fs, path::Path};
+use std::{
+    collections::HashMap,
+    fs,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, OnceLock},
+    time::SystemTime,
+};
+
+type FileStamp = Option<(u64, Option<SystemTime>)>;
+
+struct CachedSettings {
+    user_stamp: FileStamp,
+    workspace_stamp: FileStamp,
+    value: Arc<Value>,
+}
+
+#[derive(Default)]
+pub struct SettingsCache {
+    entries: Mutex<HashMap<(PathBuf, Option<PathBuf>), CachedSettings>>,
+}
+
+fn file_stamp(path: &Path) -> FileStamp {
+    let meta = fs::metadata(path).ok()?;
+    Some((meta.len(), meta.modified().ok()))
+}
+
+impl SettingsCache {
+    pub fn load(
+        &self,
+        user: &Path,
+        workspace: Option<&Path>,
+        warnings: &mut Vec<String>,
+    ) -> Arc<Value> {
+        let user_stamp = file_stamp(user);
+        let workspace_file = workspace.map(|root| root.join(".litecode/settings.json"));
+        let workspace_stamp = workspace_file.as_deref().and_then(file_stamp);
+        let key = (user.to_path_buf(), workspace.map(Path::to_path_buf));
+        {
+            let entries = self.entries.lock_recover();
+            if let Some(cached) = entries.get(&key)
+                && cached.user_stamp == user_stamp
+                && cached.workspace_stamp == workspace_stamp
+            {
+                return Arc::clone(&cached.value);
+            }
+        }
+        let mut local_warnings = vec![];
+        let value = Arc::new(load_settings(user, workspace, &mut local_warnings));
+        if local_warnings.is_empty() {
+            let mut entries = self.entries.lock_recover();
+            if entries.len() >= 16 && !entries.contains_key(&key) {
+                entries.clear();
+            }
+            entries.insert(
+                key,
+                CachedSettings {
+                    user_stamp,
+                    workspace_stamp,
+                    value: Arc::clone(&value),
+                },
+            );
+        } else {
+            warnings.extend(local_warnings);
+        }
+        value
+    }
+}
 
 pub fn read_json(path: &Path, warnings: &mut Vec<String>) -> Value {
     match fs::read(path) {
@@ -73,16 +140,22 @@ pub fn parse(bytes: &[u8]) -> Result<Value, serde_json_lenient::Error> {
 }
 
 pub fn defaults() -> Value {
-    let schema: Value =
-        serde_json::from_str(include_str!("../../src/config/settings-schema.json")).unwrap();
-    Value::Object(
-        schema["properties"]
-            .as_object()
-            .unwrap()
-            .iter()
-            .map(|(key, setting)| (key.clone(), setting["default"].clone()))
-            .collect(),
-    )
+    static DEFAULTS: OnceLock<Value> = OnceLock::new();
+    DEFAULTS
+        .get_or_init(|| {
+            let schema: Value =
+                serde_json::from_str(include_str!("../../src/config/settings-schema.json"))
+                    .unwrap();
+            Value::Object(
+                schema["properties"]
+                    .as_object()
+                    .unwrap()
+                    .iter()
+                    .map(|(key, setting)| (key.clone(), setting["default"].clone()))
+                    .collect(),
+            )
+        })
+        .clone()
 }
 
 #[cfg(test)]

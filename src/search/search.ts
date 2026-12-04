@@ -211,12 +211,81 @@ export function removeSearchMatches(id: string, matches: SearchMatch[]) {
   patchSearch(id, { results: search.results.filter((match) => !removed.has(match)) });
 }
 
-function appendSearchResults(id: string, batch: SearchBatch) {
-  const search = searchSession(id)!;
-  return {
-    results: [...search.results, ...batch.matches],
-    limited: batch.limited,
-    searchErrors: [...search.searchErrors, ...batch.errors],
+function createStreamPublisher(id: string, isCurrent: () => boolean) {
+  const pendingMatches: SearchMatch[] = [];
+  const pendingErrors: string[] = [];
+  let pendingLimited = false;
+  let publishedFirst = false;
+  let cancelScheduled: (() => void) | null = null;
+
+  const flush = (batch?: SearchBatch) => {
+    cancelScheduled?.();
+    cancelScheduled = null;
+    if (!isCurrent()) {
+      pendingMatches.length = 0;
+      pendingErrors.length = 0;
+      return;
+    }
+    const search = searchSession(id);
+    if (!search) {
+      return;
+    }
+    const hasPending = pendingMatches.length > 0 || pendingErrors.length > 0 || pendingLimited;
+    const results = hasPending
+      ? {
+          results: pendingMatches.length
+            ? search.results.concat(pendingMatches)
+            : search.results,
+          limited: search.limited || pendingLimited,
+          searchErrors: pendingErrors.length
+            ? search.searchErrors.concat(pendingErrors)
+            : search.searchErrors,
+        }
+      : undefined;
+    pendingMatches.length = 0;
+    pendingErrors.length = 0;
+    pendingLimited = false;
+    if (results || batch?.done) {
+      patchSearch(id, {
+        ...results,
+        searching: batch ? !batch.done : search.searching,
+        requestId: batch?.done ? null : search.requestId,
+      });
+    }
+  };
+
+  return (batch: SearchBatch) => {
+    if (batch.matches.length) {
+      pendingMatches.push(...batch.matches);
+    }
+    if (batch.errors.length) {
+      pendingErrors.push(...batch.errors);
+    }
+    if (batch.limited) {
+      pendingLimited = true;
+    }
+    if (batch.done || !publishedFirst) {
+      publishedFirst = true;
+      flush(batch);
+    } else if (!cancelScheduled) {
+      if (typeof requestAnimationFrame === "function") {
+        const handle = requestAnimationFrame(() => {
+          cancelScheduled = null;
+          flush();
+        });
+        cancelScheduled = () => cancelAnimationFrame(handle);
+      } else {
+        const handle = setTimeout(() => {
+          cancelScheduled = null;
+          flush();
+        }, 16);
+        cancelScheduled = () => clearTimeout(handle);
+      }
+    }
+    void call("search_ack", { requestId: batch.requestId, sequence: batch.sequence });
+    if (batch.done) {
+      scheduleRefresh();
+    }
   };
 }
 
@@ -272,19 +341,22 @@ async function startSearch(id: string, live: LiveSearch, refresh = false) {
     requestId,
   });
   try {
-    await checkpoint(refresh ? { waitForMoves: true } : undefined);
+    await checkpoint(refresh ? { waitForMoves: true, persist: false } : { persist: false });
     if (!current()) {
       return;
     }
-    const receiveBatch = refresh
-      ? collectRefreshedResults(live)
-      : (batch: SearchBatch) => appendSearchResults(id, batch);
+    const handleBatch = refresh
+      ? (() => {
+          const receiveBatch = collectRefreshedResults(live);
+          return (batch: SearchBatch) => publishSearchBatch(id, batch, receiveBatch(batch));
+        })()
+      : createStreamPublisher(id, current);
     const onBatch = channel((batch) => {
       if (!current() || batch.requestId !== requestId) {
         return;
       }
       completed = batch.done;
-      publishSearchBatch(id, batch, receiveBatch(batch));
+      handleBatch(batch);
     });
     await call("search_start", { requestId, query, onBatch });
     // Cancellation can reach Rust before search_start has registered the task.

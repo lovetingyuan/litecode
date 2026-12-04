@@ -1,12 +1,9 @@
-use super::{Query, split_globs};
+use super::{Query, normalized, split_globs};
 use crate::error::{AppError, Result};
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
+use ignore::DirEntry;
 use serde_json::Value;
-use std::{path::Path, sync::atomic::Ordering};
-use tokio::{
-    io::BufReader,
-    process::{Child, ChildStdout, Command},
-};
+use std::{collections::HashSet, path::Path};
 
 struct Exclusion {
     pattern: GlobSet,
@@ -18,6 +15,8 @@ pub(super) struct PathFilter {
     include: Patterns,
     exclude: Patterns,
     settings: Vec<Exclusion>,
+    walk_settings: Vec<Exclusion>,
+    needs_absolute: bool,
 }
 
 struct Patterns {
@@ -44,13 +43,15 @@ impl Patterns {
         self.relative.is_empty() && self.absolute.is_empty()
     }
 
-    fn matches(&self, relative: &str, absolute: &str) -> bool {
+    fn matches(&self, relative: &str, absolute: Option<&str>) -> bool {
         Path::new(relative)
             .ancestors()
             .any(|p| self.relative.is_match(p))
-            || Path::new(absolute)
-                .ancestors()
-                .any(|p| self.absolute.is_match(p))
+            || absolute.is_some_and(|absolute| {
+                Path::new(absolute)
+                    .ancestors()
+                    .any(|p| self.absolute.is_match(p))
+            })
     }
 }
 
@@ -130,24 +131,68 @@ impl PathFilter {
             Default::default()
         };
         let mut exclusions = vec![];
+        let mut walk_exclusions = vec![];
         for (pattern, value) in settings {
             if pattern.is_empty() || value == false {
                 continue;
             }
             let when = value["when"].as_str().map(str::to_owned);
             if value == true || when.is_some() {
+                let absolute = is_absolute(&pattern.replace('\\', "/"));
+                let compiled = compile([visible(Path::new(&pattern)).trim_end_matches('/').into()])?;
+                if absolute || when.is_some() {
+                    walk_exclusions.push(Exclusion {
+                        pattern: compiled.clone(),
+                        when: when.clone(),
+                        absolute,
+                    });
+                }
                 exclusions.push(Exclusion {
-                    pattern: compile([visible(Path::new(&pattern)).trim_end_matches('/').into()])?,
+                    pattern: compiled,
                     when,
-                    absolute: is_absolute(&pattern.replace('\\', "/")),
+                    absolute,
                 });
             }
         }
+        let include = Patterns::new(&query.include)?;
+        let exclude = Patterns::new(&query.exclude)?;
+        let needs_absolute = !include.absolute.is_empty()
+            || !exclude.absolute.is_empty()
+            || walk_exclusions.iter().any(|rule| rule.absolute);
         Ok(Self {
-            include: Patterns::new(&query.include)?,
-            exclude: Patterns::new(&query.exclude)?,
+            include,
+            exclude,
             settings: exclusions,
+            walk_settings: walk_exclusions,
+            needs_absolute,
         })
+    }
+
+    pub(super) fn is_trivial_for_walk(&self) -> bool {
+        self.include.is_empty() && self.exclude.is_empty() && self.walk_settings.is_empty()
+    }
+
+    /// Fast filter for entries already pruned by `WalkBuilder` (whose relative `true`
+    /// exclusions were already enforced via `OverrideBuilder`).
+    pub(super) fn accepts_walked(
+        &self,
+        path: &Path,
+        relative: &str,
+        root: &Path,
+    ) -> Result<bool> {
+        if self.is_trivial_for_walk() {
+            return Ok(true);
+        }
+        let absolute = self.needs_absolute.then(|| visible(path));
+        if (!self.include.is_empty() && !self.include.matches(relative, absolute.as_deref()))
+            || self.exclude.matches(relative, absolute.as_deref())
+        {
+            return Ok(false);
+        }
+        if self.walk_settings.is_empty() {
+            return Ok(true);
+        }
+        check_exclusions(&self.walk_settings, relative, Some(root))
     }
 
     pub(super) fn accepts(&self, path: &Path, root: Option<&Path>) -> Result<bool> {
@@ -155,85 +200,54 @@ impl PathFilter {
         let relative = root
             .and_then(|root| relative(path, root))
             .unwrap_or_else(|| absolute.clone());
-        if (!self.include.is_empty() && !self.include.matches(&relative, &absolute))
-            || self.exclude.matches(&relative, &absolute)
+        if (!self.include.is_empty() && !self.include.matches(&relative, Some(&absolute)))
+            || self.exclude.matches(&relative, Some(&absolute))
         {
             return Ok(false);
         }
-        for ancestor in Path::new(&relative)
-            .ancestors()
-            .filter(|p| !p.as_os_str().is_empty())
-        {
-            let absolute = root.map_or_else(|| ancestor.to_path_buf(), |r| r.join(ancestor));
-            let absolute_path = visible(&absolute);
-            for rule in &self.settings {
-                let candidate = if rule.absolute {
-                    Path::new(&absolute_path)
-                } else {
-                    ancestor
-                };
-                if !rule.pattern.is_match(candidate) {
-                    continue;
-                }
-                let Some(when) = &rule.when else {
-                    return Ok(false);
-                };
-                let basename = ancestor.file_stem().unwrap_or_default().to_string_lossy();
-                let sibling = absolute.with_file_name(when.replace("$(basename)", &basename));
-                if sibling.try_exists()? {
-                    return Ok(false);
-                }
+        if self.settings.is_empty() {
+            return Ok(true);
+        }
+        check_exclusions(&self.settings, &relative, root)
+    }
+}
+
+fn check_exclusions(rules: &[Exclusion], relative: &str, root: Option<&Path>) -> Result<bool> {
+    for ancestor in Path::new(relative)
+        .ancestors()
+        .filter(|p| !p.as_os_str().is_empty())
+    {
+        let mut absolute_buf = None;
+        let mut absolute_visible = None;
+        for rule in rules {
+            let candidate = if rule.absolute {
+                let abs_str = absolute_visible.get_or_insert_with(|| {
+                    let abs = absolute_buf.get_or_insert_with(|| {
+                        root.map_or_else(|| ancestor.to_path_buf(), |r| r.join(ancestor))
+                    });
+                    visible(abs)
+                });
+                Path::new(abs_str.as_str())
+            } else {
+                ancestor
+            };
+            if !rule.pattern.is_match(candidate) {
+                continue;
+            }
+            let Some(when) = &rule.when else {
+                return Ok(false);
+            };
+            let abs = absolute_buf.get_or_insert_with(|| {
+                root.map_or_else(|| ancestor.to_path_buf(), |r| r.join(ancestor))
+            });
+            let basename = ancestor.file_stem().unwrap_or_default().to_string_lossy();
+            let sibling = abs.with_file_name(when.replace("$(basename)", &basename));
+            if sibling.try_exists()? {
+                return Ok(false);
             }
         }
-        Ok(true)
     }
-}
-
-// Count UTF-16 plus worst-case Windows argument quoting, including the separator.
-fn argument_units(value: &str) -> usize {
-    value.encode_utf16().count() * 2 + 3
-}
-
-pub(super) struct PathBatch {
-    pub(super) paths: Vec<String>,
-    base: usize,
-    units: usize,
-}
-
-impl PathBatch {
-    pub(super) fn new(command: &tokio::process::Command) -> Self {
-        let command = command.as_std();
-        let base = std::iter::once(command.get_program())
-            .chain(command.get_args())
-            .map(|arg| argument_units(&arg.to_string_lossy()))
-            .sum();
-        Self {
-            paths: vec![],
-            base,
-            units: base,
-        }
-    }
-
-    pub(super) fn fits(&self, path: &str) -> bool {
-        self.paths.len() < 512 && self.units + argument_units(path) < 28_000
-    }
-
-    pub(super) fn push(&mut self, path: String) -> Result<()> {
-        if !self.fits(&path) {
-            return Err(AppError::new(
-                "searchTool",
-                "Search arguments exceed the command line limit",
-            ));
-        }
-        self.units += argument_units(&path);
-        self.paths.push(path);
-        Ok(())
-    }
-
-    pub(super) fn clear(&mut self) {
-        self.paths.clear();
-        self.units = self.base;
-    }
+    Ok(true)
 }
 
 pub(super) fn enumeration_settings(query: &Query, settings: &Value) -> Value {
@@ -249,64 +263,44 @@ pub(super) fn enumeration_settings(query: &Query, settings: &Value) -> Value {
     settings
 }
 
-pub(super) struct CandidateFiles {
-    child: Child,
-    reader: BufReader<ChildStdout>,
-    done: bool,
+/// Restricts a `WalkBuilder` traversal to a specific set of target files and
+/// their ancestor directories so `open_only`, `changed_only`, and external tabs
+/// obey all nested `.gitignore` / `.ignore` rules without scanning the whole tree.
+pub(super) struct TargetScope {
+    files: HashSet<String>,
+    dirs: HashSet<String>,
 }
 
-impl CandidateFiles {
-    pub(super) fn start(rg: &Path, root: &Path, settings: &Value) -> Result<Self> {
-        let mut command = Command::new(rg);
-        command
-            .args(crate::quick_files::arguments(settings))
-            .arg(".")
-            .current_dir(root)
-            .kill_on_drop(true)
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null());
-        #[cfg(windows)]
-        command.creation_flags(0x08000000);
-        let mut child = command
-            .spawn()
-            .map_err(|e| AppError::new("searchTool", format!("Cannot list search files: {e}")))?;
-        let reader = BufReader::new(child.stdout.take().unwrap());
-        Ok(Self {
-            child,
-            reader,
-            done: false,
-        })
+impl TargetScope {
+    pub(super) fn from_normalized_keys<'a>(keys: impl IntoIterator<Item = &'a String>) -> Self {
+        let mut files = HashSet::new();
+        let mut dirs = HashSet::new();
+        for key in keys {
+            files.insert(key.clone());
+            let mut cursor = key.as_str();
+            while let Some(slash) = cursor.rfind('/') {
+                cursor = &cursor[..slash];
+                if cursor.is_empty() || cursor == "/" || !dirs.insert(cursor.to_owned()) {
+                    break;
+                }
+            }
+        }
+        Self { files, dirs }
     }
 
-    pub(super) async fn next(&mut self, task: &super::SearchTask) -> Result<Option<String>> {
-        if task.cancelled.load(Ordering::Acquire) || self.done {
-            return Ok(None);
+    pub(super) fn is_empty(&self) -> bool {
+        self.files.is_empty()
+    }
+
+    pub(super) fn allows(&self, entry: &DirEntry) -> bool {
+        if entry.depth() == 0 {
+            return true;
         }
-        if let Some(mut bytes) = super::read_record(&mut self.reader, task, 0, None).await? {
-            if bytes.last() == Some(&0) {
-                bytes.pop();
-            }
-            let path = String::from_utf8(bytes).map_err(|e| {
-                AppError::new("searchPath", format!("Invalid search file path: {e}"))
-            })?;
-            return Ok(Some(
-                path.strip_prefix("./")
-                    .or_else(|| path.strip_prefix(".\\"))
-                    .unwrap_or(&path)
-                    .replace('\\', "/"),
-            ));
+        let key = normalized(&entry.path().to_string_lossy());
+        if entry.file_type().is_some_and(|ft| ft.is_dir()) {
+            self.dirs.contains(&key)
+        } else {
+            self.files.contains(&key)
         }
-        if task.cancelled.load(Ordering::Acquire) {
-            return Ok(None);
-        }
-        let status = self.child.wait().await?;
-        self.done = true;
-        if !status.success() && status.code() != Some(1) {
-            return Err(AppError::new(
-                "searchFiles",
-                format!("Could not list files for the search ({status})."),
-            ));
-        }
-        Ok(None)
     }
 }

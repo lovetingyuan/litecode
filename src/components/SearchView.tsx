@@ -4,7 +4,6 @@ import {
   Fragment,
   useEffect,
   useLayoutEffect,
-  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -31,7 +30,8 @@ import { revealInTree } from "./Explorer";
 import { EditorTabsScrollbar } from "./EditorGroup";
 import { searchPreview } from "../utils/searchPreview";
 import {
-  buildSearchResults,
+  buildSearchFiles,
+  buildSearchTree,
   searchResultRows,
   searchRowMatches,
   type ResultRow,
@@ -217,10 +217,12 @@ function SearchPanel({ id }: Readonly<{ id: string }>) {
     document.addEventListener("click", close);
     return () => document.removeEventListener("click", close);
   }, [menu]);
-  const { files, tree, paths } = useMemo(() => buildSearchResults(results, root), [results, root]);
-  const nodes = listMode ? files : tree;
+  const files = buildSearchFiles(results);
+  const treeData = listMode ? null : buildSearchTree(files, root);
+  const nodes = listMode ? files : (treeData?.tree ?? []);
+  const paths = treeData?.paths ?? [];
   const allCollapsed = nodes.length > 0 && nodes.every((node) => collapsed.has(node.path));
-  const rows = useMemo(() => searchResultRows(nodes, collapsed), [nodes, collapsed]);
+  const rows = searchResultRows(nodes, collapsed);
   const contentHeight = rows.length ? rows.length * resultHeight + resultBottomPadding : 0;
   useLayoutEffect(() => {
     const resumed = active && !wasActive.current;
@@ -263,7 +265,7 @@ function SearchPanel({ id }: Readonly<{ id: string }>) {
     patchSearch(id, { results: [], searchErrors: [], limited: false });
     resetSelection();
   }
-  function update(patch: Partial<Query>) {
+  function update(patch: Partial<Query>, immediate = false) {
     if (id === primarySearchId) {
       cancelReplacementPlan();
     }
@@ -278,11 +280,18 @@ function SearchPanel({ id }: Readonly<{ id: string }>) {
       searchErrors: [],
       limited: false,
     });
+    if (!next.text) {
+      return;
+    }
+    if (immediate) {
+      void runSearch(next, id);
+      return;
+    }
     pendingSearch.current = setTimeout(() => {
       if (useApp.getState().root === root && searchSession(id)?.query === next) {
         void runSearch(next, id);
       }
-    }, 250);
+    }, 120);
   }
   function toggle(path: string) {
     setCollapsed((previous) => {
@@ -511,21 +520,21 @@ function SearchPanel({ id }: Readonly<{ id: string }>) {
                   icon="case-sensitive"
                   label="Match Case (Alt+C)"
                   aria-pressed={query.caseSensitive}
-                  onClick={() => update({ caseSensitive: !query.caseSensitive })}
+                  onClick={() => update({ caseSensitive: !query.caseSensitive }, true)}
                 />
                 <IconButton
                   className={`icon-button w-6 h-6 p-1 inline-flex items-center justify-center option${query.wholeWord ? " active" : ""}`}
                   icon="whole-word"
                   label="Match Whole Word (Alt+W)"
                   aria-pressed={query.wholeWord}
-                  onClick={() => update({ wholeWord: !query.wholeWord })}
+                  onClick={() => update({ wholeWord: !query.wholeWord }, true)}
                 />
                 <IconButton
                   className={`icon-button w-6 h-6 p-1 inline-flex items-center justify-center option${query.regex ? " active" : ""}`}
                   icon="regex"
                   label="Use Regular Expression (Alt+R)"
                   aria-pressed={query.regex}
-                  onClick={() => update({ regex: !query.regex })}
+                  onClick={() => update({ regex: !query.regex }, true)}
                 />
               </div>
             </div>
@@ -582,14 +591,14 @@ function SearchPanel({ id }: Readonly<{ id: string }>) {
                   icon="edit-code"
                   label="Search only Changed Files"
                   aria-pressed={query.changedOnly}
-                  onClick={() => update({ changedOnly: !query.changedOnly })}
+                  onClick={() => update({ changedOnly: !query.changedOnly }, true)}
                 />
                 <IconButton
                   className={`icon-button w-6 h-6 p-1 inline-flex items-center justify-center option${query.openOnly ? " active" : ""}`}
                   icon="book"
                   label="Search only in Open Editors"
                   aria-pressed={query.openOnly}
-                  onClick={() => update({ openOnly: !query.openOnly })}
+                  onClick={() => update({ openOnly: !query.openOnly }, true)}
                 />
               </div>
             </div>
@@ -606,7 +615,7 @@ function SearchPanel({ id }: Readonly<{ id: string }>) {
                   icon="exclude"
                   label="Use Exclude Settings and Ignore Files"
                   aria-pressed={query.useIgnore}
-                  onClick={() => update({ useIgnore: !query.useIgnore })}
+                  onClick={() => update({ useIgnore: !query.useIgnore }, true)}
                 />
               </div>
             </div>
@@ -838,17 +847,20 @@ function SearchPanel({ id }: Readonly<{ id: string }>) {
                     Copy All
                   </button>
                   <button onClick={() => revealInTree(path)}>Reveal in Explorer</button>
-                  <button onClick={() => update({ include: folderSearchPattern(folder) })}>
+                  <button onClick={() => update({ include: folderSearchPattern(folder) }, true)}>
                     Restrict Search to Folder
                   </button>
                   {row.kind !== "folder" && (
                     <button
                       onClick={() =>
-                        update({
-                          exclude: [query.exclude, `**/*.${path.split(".").pop()}`]
-                            .filter(Boolean)
-                            .join(","),
-                        })
+                        update(
+                          {
+                            exclude: [query.exclude, `**/*.${path.split(".").pop()}`]
+                              .filter(Boolean)
+                              .join(","),
+                          },
+                          true,
+                        )
                       }
                     >
                       Exclude File Type

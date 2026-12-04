@@ -7,6 +7,7 @@ import type {
   NoteMeta,
   NotepadCreateResponse,
   NotepadDropPosition,
+  NotepadEol,
   NotepadEvent,
   NotepadLoadResponse,
   NotepadNoteContent,
@@ -14,6 +15,12 @@ import type {
   NotepadSnapshot,
   NotepadSort,
 } from "../types/notepad";
+import {
+  DEFAULT_NOTEPAD_EOL,
+  detectNoteEol,
+  eolSequenceFromModel,
+  toEolCharacters,
+} from "./eol";
 import {
   DEFAULT_NOTEPAD_FORMAT,
   computeTextStats,
@@ -130,9 +137,42 @@ function noteUri(id: string) {
   return monaco.Uri.parse(`notepad://note/${encodeURIComponent(id)}`);
 }
 
+function toMonacoEolSequence(eol: NotepadEol): monaco.editor.EndOfLineSequence {
+  return eol === "CRLF"
+    ? monaco.editor.EndOfLineSequence.CRLF
+    : monaco.editor.EndOfLineSequence.LF;
+}
+
+function resolveNoteEol(id: string | null, text = ""): NotepadEol {
+  if (!id) {
+    return DEFAULT_NOTEPAD_EOL;
+  }
+  const model = notepadModels.get(id);
+  if (model && !model.isDisposed()) {
+    return eolSequenceFromModel(model.getEOL());
+  }
+  return detectNoteEol(text);
+}
+
+function syncModelEolForContent(
+  model: monaco.editor.ITextModel,
+  content: string,
+  fallbackToDefault: boolean,
+) {
+  let target: NotepadEol | null = null;
+  if (content.includes("\r\n")) {
+    target = "CRLF";
+  } else if (content.includes("\n") || fallbackToDefault) {
+    target = DEFAULT_NOTEPAD_EOL;
+  }
+  if (target && model.getEOL() !== toEolCharacters(target)) {
+    model.setEOL(toMonacoEolSequence(target));
+  }
+}
+
 function updateActiveStats(id: string, text: string) {
   if (useNotepad.getState().activeId === id) {
-    useNotepad.setState({ stats: computeTextStats(text) });
+    useNotepad.setState({ stats: computeTextStats(text), eol: resolveNoteEol(id, text) });
   }
 }
 
@@ -192,13 +232,18 @@ export function ensureNotepadModel(id: string, format: string, initialText: stri
   const uri = noteUri(id);
   const reused = monaco.editor.getModel(uri);
   const model = reused ?? monaco.editor.createModel(initialText, language, uri);
-  if (reused && reused.getValue() !== initialText) {
-    applyingRemote.add(id);
-    try {
-      reused.setValue(initialText);
-    } finally {
-      applyingRemote.delete(id);
+  if (reused) {
+    if (reused.getValue() !== initialText) {
+      applyingRemote.add(id);
+      try {
+        syncModelEolForContent(reused, initialText, true);
+        reused.setValue(initialText);
+      } finally {
+        applyingRemote.delete(id);
+      }
     }
+  } else {
+    syncModelEolForContent(model, initialText, true);
   }
   model.updateOptions({ tabSize: 4, insertSpaces: true });
   applyNotepadModelLanguage(id, model, format, true);
@@ -212,10 +257,11 @@ export function ensureNotepadModel(id: string, format: string, initialText: stri
       }
       const text = model.getValue();
       const preview = makePreview(text);
+      const eol = eolSequenceFromModel(model.getEOL());
       useNotepad.setState((s) => ({
         contents: { ...s.contents, [id]: text },
         notes: s.notes.map((n) => (n.id === id ? { ...n, preview } : n)),
-        ...(s.activeId === id ? { stats: computeTextStats(text) } : {}),
+        ...(s.activeId === id ? { stats: computeTextStats(text), eol } : {}),
       }));
       scheduleNoteSave(id, text);
     }),
@@ -252,7 +298,10 @@ function applyRemoteContentToModel(id: string, content: string) {
   const savedSelections = activeOnEditor ? editorInstance?.getSelections() : null;
   applyingRemote.add(id);
   try {
-    model.applyEdits([{ range: model.getFullModelRange(), text: content }]);
+    syncModelEolForContent(model, content, false);
+    if (model.getValue() !== content) {
+      model.applyEdits([{ range: model.getFullModelRange(), text: content }]);
+    }
     if (activeOnEditor && savedSelections && editorInstance) {
       editorInstance.setSelections(savedSelections);
     }
@@ -358,7 +407,10 @@ function handleRemoteEvent(event: NotepadEvent) {
   useNotepad.setState((s) => ({
     ...reconciled,
     ...(updated && s.activeId === updated.id && !pendingSaves.has(updated.id)
-      ? { stats: computeTextStats(updated.content) }
+      ? {
+          stats: computeTextStats(updated.content),
+          eol: resolveNoteEol(updated.id, updated.content),
+        }
       : {}),
   }));
   syncModelLanguages(event.snapshot.notes);
@@ -420,7 +472,12 @@ export async function ensureNoteContentLoaded(id: string): Promise<string> {
       if (!pendingSaves.has(id)) {
         useNotepad.setState((s) => ({
           contents: { ...s.contents, [id]: result.content },
-          ...(s.activeId === id ? { stats: computeTextStats(result.content) } : {}),
+          ...(s.activeId === id
+            ? {
+                stats: computeTextStats(result.content),
+                eol: resolveNoteEol(id, result.content),
+              }
+            : {}),
         }));
         applyRemoteContentToModel(id, result.content);
       }
@@ -430,7 +487,9 @@ export async function ensureNoteContentLoaded(id: string): Promise<string> {
     const content = data.contents[id] ?? "";
     useNotepad.setState((s) => ({
       contents: { ...s.contents, [id]: content },
-      ...(s.activeId === id ? { stats: computeTextStats(content) } : {}),
+      ...(s.activeId === id
+        ? { stats: computeTextStats(content), eol: resolveNoteEol(id, content) }
+        : {}),
     }));
     return content;
   })().finally(() => {
@@ -474,6 +533,7 @@ export async function ensureNotepadLoaded(forceRefresh = false) {
         loaded: true,
         loading: false,
         stats: computeTextStats(activeText),
+        eol: resolveNoteEol(reconciled.activeId, activeText),
       });
       syncModelLanguages(response.snapshot.notes);
     } finally {
@@ -518,7 +578,9 @@ export async function selectNote(id: string) {
   useNotepad.setState({
     activeId: id,
     openTabs,
-    ...(cached !== undefined ? { stats: computeTextStats(cached) } : {}),
+    ...(cached !== undefined
+      ? { stats: computeTextStats(cached), eol: resolveNoteEol(id, cached) }
+      : {}),
   });
   void persistTabs(openTabs, id);
   const content = cached ?? (await ensureNoteContentLoaded(id));
@@ -552,6 +614,7 @@ async function createStoredNote(options?: { title: string; format: string; conte
         ...reconcileSnapshot({ ...s, openTabs, activeId: created.note.id }, created.snapshot),
         contents: { ...s.contents, [created.note.id]: created.content },
         stats: computeTextStats(created.content),
+        eol: resolveNoteEol(created.note.id, created.content),
       };
     });
     ensureNotepadModel(created.note.id, created.note.format, created.content);
@@ -592,6 +655,7 @@ async function createStoredNote(options?: { title: string; format: string; conte
     ),
     contents: { ...s.contents, [id]: content },
     stats: computeTextStats(content),
+    eol: resolveNoteEol(id, content),
   }));
   ensureNotepadModel(id, note.format, content);
   return note;
@@ -615,6 +679,24 @@ export async function renameNote(id: string, rawInput: string) {
 
 export async function changeNoteFormat(id: string, format: string) {
   await updateNoteMeta(id, { format: resolveFormat(format).id });
+}
+
+export async function changeNoteEol(id: string, nextEol: NotepadEol) {
+  const note = useNotepad.getState().notes.find((n) => n.id === id);
+  if (!note) {
+    return;
+  }
+  let model = notepadModels.get(id);
+  if (!model || model.isDisposed()) {
+    const content = await ensureNoteContentLoaded(id);
+    model = ensureNotepadModel(id, note.format, content);
+  }
+  if (eolSequenceFromModel(model.getEOL()) !== nextEol) {
+    model.pushEOL(toMonacoEolSequence(nextEol));
+  }
+  if (useNotepad.getState().activeId === id) {
+    useNotepad.setState({ eol: eolSequenceFromModel(model.getEOL()) });
+  }
 }
 
 export async function togglePinNote(id: string) {
@@ -685,7 +767,11 @@ export async function deleteNote(id: string) {
     useNotepad.setState((s) => {
       const next = reconcileSnapshot(s, snapshot);
       const activeText = next.activeId ? (next.contents[next.activeId] ?? "") : "";
-      return { ...next, stats: computeTextStats(activeText) };
+      return {
+        ...next,
+        stats: computeTextStats(activeText),
+        eol: resolveNoteEol(next.activeId, activeText),
+      };
     });
   } else {
     const data = readBrowserStore();
@@ -703,7 +789,11 @@ export async function deleteNote(id: string) {
     useNotepad.setState((s) => {
       const next = reconcileSnapshot(s, snapshot);
       const activeText = next.activeId ? (next.contents[next.activeId] ?? "") : "";
-      return { ...next, stats: computeTextStats(activeText) };
+      return {
+        ...next,
+        stats: computeTextStats(activeText),
+        eol: resolveNoteEol(next.activeId, activeText),
+      };
     });
   }
   const nextActive = useNotepad.getState().activeId;
@@ -726,6 +816,7 @@ export async function closeNotepadTab(id: string) {
     openTabs: next.openTabs,
     activeId: next.activeId,
     stats: computeTextStats(nextText),
+    eol: resolveNoteEol(next.activeId, nextText),
   });
   void persistTabs(next.openTabs, next.activeId);
   if (next.activeId) {
@@ -886,6 +977,7 @@ export async function importNotepadFile() {
       ...reconcileSnapshot({ ...s, openTabs, activeId: created.note.id }, created.snapshot),
       contents: { ...s.contents, [created.note.id]: created.content },
       stats: computeTextStats(created.content),
+      eol: resolveNoteEol(created.note.id, created.content),
     };
   });
   ensureNotepadModel(created.note.id, created.note.format, created.content);

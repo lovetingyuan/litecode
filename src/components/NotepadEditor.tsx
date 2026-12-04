@@ -1,19 +1,12 @@
 import notepadStyles from "../styles/notepad.module.css";
-import workbenchStyles from "../styles/workbench.module.css";
 import { useEffect, useRef, useState, type ClipboardEvent } from "react";
-import { Menu } from "@base-ui/react/menu";
 import { monaco } from "../editor/monaco";
 import { notify, useApp } from "../store/store";
-import {
-  computeTextStats,
-  displayNoteName,
-  NOTEPAD_FORMATS,
-  resolveFormat,
-} from "../notepad/formats";
+import { eolSequenceFromModel, extractEditorClipboardText } from "../notepad/eol";
+import { computeTextStats, displayNoteName } from "../notepad/formats";
 import { notepadEditorOptions } from "../notepad/editorOptions";
 import { extractPastedImage, MAX_PASTED_IMAGE_BYTES } from "../notepad/pastedImage";
 import {
-  changeNoteFormat,
   createNote,
   ensureNoteContentLoaded,
   ensureNotepadModel,
@@ -21,7 +14,6 @@ import {
   registerNotepadEditor,
   restoreNotepadViewState,
   saveNotepadViewState,
-  toggleNotepadWordWrap,
 } from "../notepad/runtime";
 import { isSyntaxHighlightEnabled, useNotepad } from "../notepad/state";
 import { runNotepadAction } from "../notepad/actions";
@@ -29,6 +21,7 @@ import type { PastedImage } from "../types/notepad";
 import { NotepadTabBar } from "./NotepadTabBar";
 import { NotepadMarkdownPreview } from "./NotepadMarkdownPreview";
 import { NotepadImageModal } from "./NotepadImageModal";
+import { NotepadFooter } from "./NotepadFooter";
 import { Icon } from "./ui";
 
 export function NotepadEditor() {
@@ -39,9 +32,6 @@ export function NotepadEditor() {
   const syntaxHighlight = useNotepad((s) =>
     isSyntaxHighlightEnabled(s.syntaxHighlight, s.activeId),
   );
-  const saving = useNotepad((s) => s.saving);
-  const cursor = useNotepad((s) => s.cursor);
-  const stats = useNotepad((s) => s.stats);
   const previewing = useNotepad((s) => (s.activeId ? !!s.markdownPreview[s.activeId] : false));
   const settings = useApp((s) => s.settings);
 
@@ -49,10 +39,43 @@ export function NotepadEditor() {
   const hostRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
   const previousIdRef = useRef<string | null>(null);
+  const pendingClipboardTextRef = useRef<string | null>(null);
 
   const activeNote = activeId ? notes.find((n) => n.id === activeId) : undefined;
   const activeText = activeId ? (contents[activeId] ?? "") : "";
   const showPreview = !!activeNote && activeNote.format === "md" && previewing;
+
+  function captureEditorClipboardText(event: ClipboardEvent<HTMLDivElement>) {
+    pendingClipboardTextRef.current = null;
+    if (event.target instanceof Element && event.target.closest(".find-widget")) {
+      return;
+    }
+    const instance = editorRef.current;
+    const model = instance?.getModel();
+    const selections = instance?.getSelections();
+    if (!instance || !model || !selections || model.getEOL() !== "\n") {
+      return;
+    }
+    const emptySelectionClipboard = instance.getOption(
+      monaco.editor.EditorOption.emptySelectionClipboard,
+    );
+    pendingClipboardTextRef.current = extractEditorClipboardText(
+      model,
+      selections,
+      emptySelectionClipboard,
+    );
+  }
+
+  function applyEditorClipboardPolicy(event: ClipboardEvent<HTMLDivElement>) {
+    const lfText = pendingClipboardTextRef.current;
+    pendingClipboardTextRef.current = null;
+    if (lfText !== null) {
+      event.clipboardData.setData("text/plain", lfText);
+    }
+    if (!syntaxHighlight) {
+      event.clipboardData.clearData("text/html");
+    }
+  }
 
   function handleEditorPasteCapture(event: ClipboardEvent<HTMLDivElement>) {
     if (!activeNote) {
@@ -150,6 +173,7 @@ export function NotepadEditor() {
       const selection = instance.getSelection();
       useNotepad.setState({
         stats: computeTextStats(model.getValue()),
+        eol: eolSequenceFromModel(model.getEOL()),
         ...(selection
           ? {
               cursor: {
@@ -179,8 +203,6 @@ export function NotepadEditor() {
     };
   }, [activeId, activeNote, showPreview]);
 
-  const currentFormat = activeNote ? resolveFormat(activeNote.format) : undefined;
-
   return (
     <div className="notepad-editor-pane flex flex-col flex-1 min-w-0 min-h-0 h-full bg-editor overflow-hidden">
       <NotepadTabBar activeNote={activeNote} />
@@ -192,16 +214,10 @@ export function NotepadEditor() {
         <div
           ref={hostRef}
           className={`flex-1 min-w-0 min-h-0 ${!activeNote || showPreview ? "hidden" : ""}`}
-          onCopy={(event) => {
-            if (!syntaxHighlight) {
-              event.clipboardData.clearData("text/html");
-            }
-          }}
-          onCut={(event) => {
-            if (!syntaxHighlight) {
-              event.clipboardData.clearData("text/html");
-            }
-          }}
+          onCopyCapture={captureEditorClipboardText}
+          onCutCapture={captureEditorClipboardText}
+          onCopy={applyEditorClipboardPolicy}
+          onCut={applyEditorClipboardPolicy}
         />
         {showPreview && activeNote && (
           <NotepadMarkdownPreview
@@ -223,64 +239,7 @@ export function NotepadEditor() {
         )}
       </div>
 
-      {activeNote && currentFormat && (
-        <div
-          className={`notepad-footer h-[24px] min-h-[24px] flex items-center justify-between px-2 bg-sidebar border-t border-t-panel text-[12px] text-muted select-none ${notepadStyles["notepad-footer"]}`}
-        >
-          <div className="flex items-center gap-3 min-w-0 overflow-hidden">
-            {!showPreview && (
-              <span className="whitespace-nowrap">
-                Ln {cursor.line}, Col {cursor.column}
-                {cursor.selected > 0 ? ` (${cursor.selected} selected)` : ""}
-              </span>
-            )}
-            <span className="whitespace-nowrap">
-              {stats.words} {stats.words === 1 ? "word" : "words"} · {stats.chars}{" "}
-              {stats.chars === 1 ? "char" : "chars"} · {stats.lines}{" "}
-              {stats.lines === 1 ? "line" : "lines"}
-            </span>
-          </div>
-          <div className="flex items-center h-full shrink-0">
-            <span className="inline-flex items-center gap-1 px-2 text-[11px]" role="status">
-              <Icon name={saving ? "loading" : "check"} className={saving ? "animate-spin" : ""} />
-              {saving ? "Saving…" : "Synced"}
-            </span>
-            <button type="button" title="Toggle Word Wrap (Alt+Z)" onClick={toggleNotepadWordWrap}>
-              Wrap: {wordWrap ? "On" : "Off"}
-            </button>
-            <Menu.Root>
-              <Menu.Trigger
-                title="Change Note Format"
-                aria-label={`Format: ${currentFormat.label} (.${currentFormat.id})`}
-              >
-                <span>
-                  {currentFormat.label} (.{currentFormat.id})
-                </span>
-                <Icon name="chevron-down" />
-              </Menu.Trigger>
-              <Menu.Portal>
-                <Menu.Positioner className="z-90" side="top" align="end" sideOffset={4}>
-                  <Menu.Popup
-                    className={`context-menu bg-editor text-foreground p-1 border border-strong rounded-[5px] min-w-[210px] z-[90] ${workbenchStyles["context-menu"]} ${notepadStyles["notepad-format-menu"]}`}
-                  >
-                    {NOTEPAD_FORMATS.map((fmt) => (
-                      <Menu.Item
-                        key={fmt.id}
-                        onClick={() => runNotepadAction(changeNoteFormat(activeNote.id, fmt.id))}
-                      >
-                        <span>
-                          {fmt.label} (.{fmt.id})
-                        </span>
-                        {fmt.id === currentFormat.id && <Icon name="check" />}
-                      </Menu.Item>
-                    ))}
-                  </Menu.Popup>
-                </Menu.Positioner>
-              </Menu.Portal>
-            </Menu.Root>
-          </div>
-        </div>
-      )}
+      {activeNote && <NotepadFooter activeNote={activeNote} showPreview={showPreview} />}
       <NotepadImageModal
         image={pastedImage}
         onClose={() => {

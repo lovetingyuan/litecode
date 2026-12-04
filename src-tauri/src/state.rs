@@ -99,9 +99,11 @@ pub struct WindowState {
     pub drops: HashMap<String, Vec<PathBuf>>,
 }
 
+#[derive(Default)]
 pub struct SearchTask {
     pub cancelled: AtomicBool,
     pub acknowledged: AtomicU64,
+    pub notify: tokio::sync::Notify,
 }
 
 #[derive(Default)]
@@ -116,6 +118,7 @@ pub struct AppState {
     pub disk_lock: RwLock<()>,
     pub(crate) disk_operations: Mutex<HashMap<String, Weak<Mutex<()>>>>,
     pub searches: Mutex<HashMap<String, Arc<SearchTask>>>,
+    pub settings_cache: crate::configuration::SettingsCache,
     pub servers: Mutex<HashMap<String, crate::lsp::Server>>,
     pub terminals: crate::terminal::Service,
     pub notepad: crate::notepad::Service,
@@ -402,11 +405,22 @@ impl AppState {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn sync_documents(
         &self,
         label: &str,
         documents: Vec<DocumentSnapshot>,
         session: serde_json::Value,
+    ) -> Result<()> {
+        self.sync_documents_with_persistence(label, documents, session, true)
+    }
+
+    pub fn sync_documents_with_persistence(
+        &self,
+        label: &str,
+        documents: Vec<DocumentSnapshot>,
+        session: serde_json::Value,
+        persist: bool,
     ) -> Result<()> {
         let _disk = self.disk_lock.read_recover();
         let lock = self.disk_operation(format!("session:{label}"));
@@ -482,7 +496,11 @@ impl AppState {
             }
             w.session = session;
         }
-        self.checkpoint(label)
+        if persist {
+            self.checkpoint(label)
+        } else {
+            Ok(())
+        }
     }
 
     pub fn recovery_windows(&self) -> Result<Vec<String>> {

@@ -18,6 +18,8 @@ export type SearchFolder = {
 export type SearchNode = SearchFile | SearchFolder;
 export type ResultRow = (SearchNode | ({ kind: "match" } & IndexedMatch)) & { depth: number };
 
+const collator = new Intl.Collator();
+
 const slashes = (path: string) =>
   path
     .replace(/^\\\\\?\\UNC\\/i, "//")
@@ -74,7 +76,7 @@ function addSearchFiles(
 function sort(nodes: SearchNode[]) {
   nodes.sort((a, b) => {
     if (a.kind === b.kind) {
-      return a.name.localeCompare(b.name);
+      return collator.compare(a.name, b.name);
     } else if (a.kind === "folder") {
       return -1;
     } else {
@@ -88,15 +90,18 @@ function sort(nodes: SearchNode[]) {
   }
 }
 
-export function buildSearchResults(results: SearchMatch[], root: string | null) {
+export function buildSearchFiles(results: SearchMatch[]): SearchFile[] {
   const byFile = new Map<string, SearchFile>();
-  results.forEach((match, index) => {
+  for (let index = 0; index < results.length; index++) {
+    const match = results[index];
     let file = byFile.get(match.path);
     if (!file) {
+      const normalized = slashes(match.path);
+      const slash = normalized.lastIndexOf("/");
       file = {
         kind: "file",
         path: match.path,
-        name: slashes(match.path).split("/").pop()!,
+        name: slash >= 0 ? normalized.slice(slash + 1) : normalized,
         count: 0,
         matches: [],
       };
@@ -104,8 +109,11 @@ export function buildSearchResults(results: SearchMatch[], root: string | null) 
     }
     file.count++;
     file.matches.push({ match, index });
-  });
-  const files = [...byFile.values()].sort((a, b) => a.path.localeCompare(b.path));
+  }
+  return [...byFile.values()].sort((a, b) => collator.compare(a.path, b.path));
+}
+
+export function buildSearchTree(files: SearchFile[], root: string | null) {
   const tree: SearchNode[] = [];
   const folders = new Map<string, SearchFolder>();
   const base = root ? slashes(root).replace(/\/$/, "") + "/" : "";
@@ -113,7 +121,6 @@ export function buildSearchResults(results: SearchMatch[], root: string | null) 
   addSearchFiles(files, base, ignoreCase, tree, folders);
   sort(tree);
   return {
-    files,
     tree,
     paths: [
       ...files.map((file) => file.path),
@@ -122,25 +129,40 @@ export function buildSearchResults(results: SearchMatch[], root: string | null) 
   };
 }
 
-export function searchResultRows(
+export function buildSearchResults(results: SearchMatch[], root: string | null) {
+  const files = buildSearchFiles(results);
+  const { tree, paths } = buildSearchTree(files, root);
+  return { files, tree, paths };
+}
+
+function appendResultRows(
   nodes: SearchNode[],
   collapsed: ReadonlySet<string>,
-  depth = 0,
-): ResultRow[] {
-  const rows: ResultRow[] = [];
+  depth: number,
+  rows: ResultRow[],
+) {
   for (const node of nodes) {
     rows.push({ ...node, depth });
     if (collapsed.has(node.path)) {
       continue;
     }
     if (node.kind === "folder") {
-      rows.push(...searchResultRows(node.children, collapsed, depth + 1));
+      appendResultRows(node.children, collapsed, depth + 1, rows);
     } else {
       for (const match of node.matches) {
         rows.push({ kind: "match", ...match, depth: depth + 1 });
       }
     }
   }
+}
+
+export function searchResultRows(
+  nodes: SearchNode[],
+  collapsed: ReadonlySet<string>,
+  depth = 0,
+): ResultRow[] {
+  const rows: ResultRow[] = [];
+  appendResultRows(nodes, collapsed, depth, rows);
   return rows;
 }
 

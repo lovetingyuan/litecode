@@ -3,10 +3,12 @@ import type {
   NoteMeta,
   NotepadCursor,
   NotepadDropPosition,
+  NotepadEol,
   NotepadSnapshot,
   NotepadSort,
   NotepadStats,
 } from "../types/notepad";
+import { DEFAULT_NOTEPAD_EOL } from "./eol";
 import { normalizeNotepadSort, sortNotes } from "./formats";
 
 export type NotepadState = {
@@ -29,6 +31,7 @@ export type NotepadState = {
   markdownPreview: Record<string, boolean>;
   cursor: NotepadCursor;
   stats: NotepadStats;
+  eol: NotepadEol;
 };
 
 export const useNotepad = create<NotepadState>(() => ({
@@ -51,6 +54,7 @@ export const useNotepad = create<NotepadState>(() => ({
   markdownPreview: {},
   cursor: { line: 1, column: 1, selected: 0 },
   stats: { lines: 1, words: 0, chars: 0 },
+  eol: DEFAULT_NOTEPAD_EOL,
 }));
 
 export function isSyntaxHighlightEnabled(

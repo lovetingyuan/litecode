@@ -743,9 +743,11 @@ pub async fn sync_documents(
     window: WebviewWindow,
     documents: Vec<DocumentSnapshot>,
     session: serde_json::Value,
+    persist: Option<bool>,
 ) -> Result<()> {
+    let persist = persist.unwrap_or(true);
     crate::state::blocking(window, move |window, state| {
-        state.sync_documents(window.label(), documents, session)
+        state.sync_documents_with_persistence(window.label(), documents, session, persist)
     })
     .await
 }

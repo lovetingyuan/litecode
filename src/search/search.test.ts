@@ -166,7 +166,7 @@ describe("Search refresh after edits", () => {
     updateEditor(openedDocument, 2);
     await vi.advanceTimersByTimeAsync(500);
     expect(request(1).query).toBe(options);
-    expect(checkpoint).toHaveBeenLastCalledWith({ waitForMoves: true });
+    expect(checkpoint).toHaveBeenLastCalledWith({ waitForMoves: true, persist: false });
     emit(request(1), { done: false, matches: [] });
     expect(searchSession()?.results).toEqual([hit]);
     emit(request(1), { sequence: 2, matches: [] });
