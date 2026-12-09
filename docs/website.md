@@ -25,10 +25,10 @@ Run `node tools/verify-website.mjs` from the repository to check language routin
 
 The workflow targets `main`, matching the official application's documented release branch. If publishing from a repository with another default branch, change the workflow branch filter. This local source checkout may have a differently named branch; it does not control the production workflow.
 
-## Bind litecode.tingyuan.in through Cloudflare
+## Bind litecode.tingyuan.nz through Cloudflare
 
-1. In GitHub **Settings → Pages → Custom domain**, enter `litecode.tingyuan.in` and save it **before** adding the DNS record.
-2. In Cloudflare DNS for `tingyuan.in`, add:
+1. In GitHub **Settings → Pages → Custom domain**, enter `litecode.tingyuan.nz` and save it **before** adding the DNS record.
+2. In Cloudflare DNS for `tingyuan.nz`, add:
 
    | Type  | Name       | Target                   | Proxy    | TTL  |
    | ----- | ---------- | ------------------------ | -------- | ---- |
@@ -36,7 +36,7 @@ The workflow targets `main`, matching the official application's documented rele
 
 3. The target is the GitHub account hostname. Do not include `https://`, `/litecode`, or a `*.pages.github.io` hostname. Keep CNAME flattening disabled for this record so verification can see the CNAME.
 4. After GitHub's DNS check and certificate provisioning complete, enable **Enforce HTTPS** in Pages settings. DNS and certificate changes can take up to 24 hours.
-5. Confirm both `https://litecode.tingyuan.in/` and `/en/`, and that the default GitHub Pages address redirects to the custom domain. Keep DNS only for this configuration; GitHub supplies HTTPS.
+5. Confirm both `https://litecode.tingyuan.nz/` and `/en/`, and that the default GitHub Pages address redirects to the custom domain. Keep DNS only for this configuration; GitHub supplies HTTPS.
 
 The included `website/CNAME` records the intended hostname and supports branch-based publication. **GitHub Actions deployments ignore this file: the custom domain must still be set in Pages settings.** No Cloudflare account credentials or DNS mutations are part of the repository.
 
@@ -44,7 +44,7 @@ References: [GitHub custom domains](https://docs.github.com/en/pages/configuring
 
 ## SEO and downloads
 
-- The canonical domain is `https://litecode.tingyuan.in/`. Each language has its own canonical URL and reciprocal `hreflang` links. If the domain changes, update HTML metadata, structured data, the 404 return links, sitemap, robots and CNAME together.
+- The canonical domain is `https://litecode.tingyuan.nz/`. Each language has its own canonical URL and reciprocal `hreflang` links. If the domain changes, update HTML metadata, structured data, the 404 return links, sitemap, robots and CNAME together.
 - The 404 page uses canonical absolute links so returning home also works from arbitrarily nested missing paths. During project-path-only staging, those return links intentionally lead to the future canonical site.
 - All download buttons point to `https://github.com/lovetingyuan/litecode/releases`; no filenames, version numbers or package sizes are hardcoded. Publishing this site does not publish the software.
 - Download buttons show Windows, macOS, or Linux based on the browser's platform information. The generic download label also works on other devices and with JavaScript disabled.

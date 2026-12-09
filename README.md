@@ -2,7 +2,7 @@
 
 A lightweight, open-source VS Code alternative built with Tauri.
 
-**Website:** [litecode.tingyuan.in](https://litecode.tingyuan.in/en/) · **Download:** [GitHub Releases](https://github.com/lovetingyuan/litecode/releases)
+**Website:** [litecode.tingyuan.nz](https://litecode.tingyuan.nz/en/) · **Download:** [GitHub Releases](https://github.com/lovetingyuan/litecode/releases)
 
 ![LiteCode v0.2.3 demo showing split editing, quick file navigation, code completion, workspace search, Git diffs, Markdown preview, and split terminals](docs/images/demo.gif)
 

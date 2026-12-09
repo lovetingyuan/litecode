@@ -866,7 +866,7 @@ export default function App() {
               )}
               {s.noticeLink &&
                 [
-                  { label: "Homepage", url: "https://litecode.tingyuan.in" },
+                  { label: "Homepage", url: "https://litecode.tingyuan.nz" },
                   { label: "GitHub", url: s.noticeLink },
                 ].map(({ label, url }) => (
                   <span key={label}>

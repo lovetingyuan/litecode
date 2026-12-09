@@ -984,7 +984,7 @@ export const commands: Command[] = [
       ask("About LiteCode", `LiteCode ${__APP_VERSION__} · ${__GIT_HASH__}`, ["Close"], {
         defaultChoice: "Close",
         links: [
-          { label: "Homepage", url: "https://litecode.tingyuan.in" },
+          { label: "Homepage", url: "https://litecode.tingyuan.nz" },
           { label: "GitHub", url: "https://github.com/lovetingyuan/litecode" },
         ],
       }),

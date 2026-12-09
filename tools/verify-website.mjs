@@ -233,11 +233,11 @@ try {
   assert.equal((sitemap.match(/<loc>/g) || []).length, 2);
   assert.match(
     await readFile(path.join(root, "robots.txt"), "utf8"),
-    /Sitemap: https:\/\/litecode.tingyuan.in\/sitemap.xml/,
+    /Sitemap: https:\/\/litecode.tingyuan.nz\/sitemap.xml/,
   );
   const missing = await fetch(base + "/nested/missing/page");
   assert.equal(missing.status, 404);
-  assert.match(await missing.text(), /https:\/\/litecode.tingyuan.in\/en\//);
+  assert.match(await missing.text(), /https:\/\/litecode.tingyuan.nz\/en\//);
   checks.push("Sitemap, robots and nested 404 routing");
   assert.deepEqual(errors, []);
   await writeFile(path.join(output, "results.json"), JSON.stringify({ checks, errors }, null, 2));

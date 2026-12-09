@@ -1,4 +1,4 @@
 User-agent: *
 Allow: /
 
-Sitemap: https://litecode.tingyuan.in/sitemap.xml
+Sitemap: https://litecode.tingyuan.nz/sitemap.xml
