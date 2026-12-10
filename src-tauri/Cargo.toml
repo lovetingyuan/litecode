@@ -3,7 +3,7 @@ members = ["cli"]
 
 [package]
 name = "litecode"
-version = "0.3.0"
+version = "0.3.1"
 description = "A lightweight native code editor"
 authors = ["LiteCode contributors"]
 edition = "2024"
