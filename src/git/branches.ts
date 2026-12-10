@@ -3,17 +3,14 @@ import { desktop } from "../core/bridge";
 import { notify, useApp } from "../store/store";
 import type { GitInfo, GitRepository } from "../types/types";
 import { gitContext, readGitInfo, runGitOperation, selectedRepository } from "./git";
-import { validateBranchName } from "./branchName";
+import { branchReference, validateBranchName, type GitBranch } from "./branchName";
 
-export type GitBranch = GitInfo["branches"][number];
+export { branchReference, type GitBranch };
 type SwitchTarget =
   | { kind: "blocked"; reason: string }
   | { kind: "switch"; branch: string }
   | { kind: "choose"; branches: GitBranch[] }
   | { kind: "create"; name: string; start: string };
-
-export const branchReference = (branch: GitBranch) =>
-  `refs/${branch.remote ? "remotes" : "heads"}/${branch.name}`;
 
 function compareBranchNames(a: string, b: string) {
   const aLower = a.toLowerCase();
@@ -27,7 +24,14 @@ function compareBranchNames(a: string, b: string) {
   return 0;
 }
 
-function compareBranches(a: GitBranch, b: GitBranch) {
+function compareBranches(a: GitBranch, b: GitBranch, pinned?: ReadonlySet<string>) {
+  if (pinned?.size) {
+    const aPinned = pinned.has(branchReference(a));
+    const bPinned = pinned.has(branchReference(b));
+    if (aPinned !== bPinned) {
+      return aPinned ? -1 : 1;
+    }
+  }
   if (a.remote !== b.remote) {
     return a.remote ? 1 : -1;
   }
@@ -37,8 +41,8 @@ function compareBranches(a: GitBranch, b: GitBranch) {
   return compareBranchNames(a.name, b.name);
 }
 
-export function sortBranches(branches: readonly GitBranch[]) {
-  return [...branches].sort(compareBranches);
+export function sortBranches(branches: readonly GitBranch[], pinned?: ReadonlySet<string>) {
+  return [...branches].sort((a, b) => compareBranches(a, b, pinned));
 }
 
 export function branchSwitchTarget(branch: GitBranch, branches: GitBranch[]): SwitchTarget {

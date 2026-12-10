@@ -1,3 +1,10 @@
+import type { GitInfo } from "../types/types";
+
+export type GitBranch = GitInfo["branches"][number];
+
+export const branchReference = (branch: Pick<GitBranch, "name" | "remote">) =>
+  `refs/${branch.remote ? "remotes" : "heads"}/${branch.name}`;
+
 export function validateBranchName(
   name: string,
   windows = typeof navigator !== "undefined" && /Windows/u.test(navigator.userAgent),

@@ -34,12 +34,20 @@ import {
 import { remoteWebUrl } from "../git/remotes";
 import {
   branchDifference,
+  branchReference,
   branchSwitchTarget,
   copyBranchName,
   createBranch,
   sortBranches,
   switchBranch,
+  type GitBranch,
 } from "../git/branches";
+import {
+  getPinnedBranches,
+  togglePinnedBranch,
+  unpinBranch,
+  usePinnedBranches,
+} from "../git/pinnedBranches";
 import {
   changePaths,
   gitContext,
@@ -187,6 +195,98 @@ function BranchDifference({
   );
 }
 
+function GitBranchRow({
+  branch,
+  branches,
+  pinned,
+  pinnedEnd,
+  branchDisabled,
+  switching,
+  onSwitch,
+  onCreate,
+  onDelete,
+  onTogglePin,
+}: Readonly<{
+  branch: GitBranch;
+  branches: GitBranch[];
+  pinned: boolean;
+  pinnedEnd: boolean;
+  branchDisabled: boolean;
+  switching: boolean;
+  onSwitch: () => void;
+  onCreate: () => void;
+  onDelete: () => void;
+  onTogglePin: () => void;
+}>) {
+  const target = branchSwitchTarget(branch, branches);
+  const switchDisabled = branchDisabled || target.kind === "blocked";
+  let branchIcon;
+  if (branch.remote) {
+    branchIcon = "cloud";
+  } else if (branch.current) {
+    branchIcon = "check";
+  } else {
+    branchIcon = branch.worktree ? "worktree" : "git-branch";
+  }
+  return (
+    <div
+      className={`git-branch-row flex items-center gap-[6px] min-h-[29px] ${gitStyles["git-branch-row"]}`}
+      data-pinned={pinned || undefined}
+      data-pinned-end={pinnedEnd || undefined}
+    >
+      <button
+        title={branch.name}
+        aria-label={branch.name}
+        aria-current={branch.current ? "true" : undefined}
+        aria-busy={switching}
+        disabled={switchDisabled}
+        onClick={onSwitch}
+      >
+        <Icon name={branchIcon} />
+        <span>{branch.name}</span>
+        {branch.worktree && <small>worktree</small>}
+      </button>
+      <div
+        className={`git-branch-actions flex items-center shrink-0 gap-[2px] ${gitStyles["git-branch-actions"]}`}
+      >
+        <IconButton
+          icon="add"
+          label={`Create Branch from ${branch.name}`}
+          disabled={branchDisabled}
+          onClick={onCreate}
+        />
+        <IconButton
+          icon="copy"
+          label={`Copy Branch Name ${branch.name}`}
+          onClick={() => void copyBranchName(branch).catch(report)}
+        />
+        {!branch.remote && (
+          <IconButton
+            icon="trash"
+            label={`Delete Branch ${branch.name}`}
+            disabled={branchDisabled || branch.current || branch.worktree}
+            onClick={onDelete}
+          />
+        )}
+        <IconButton
+          icon={pinned ? "pinned" : "pin"}
+          label={pinned ? `Unpin Branch ${branch.name}` : `Pin Branch ${branch.name}`}
+          data-pinned={pinned || undefined}
+          onClick={onTogglePin}
+        />
+      </div>
+      {switching && (
+        <span role="status" aria-label={`Switching to ${branch.name}`}>
+          <span
+            className={`spinner block w-3 h-3 shrink-0 border-[2px] border-button-secondary rounded-full ${workbenchStyles["spinner"]}`}
+            aria-hidden="true"
+          />
+        </span>
+      )}
+    </div>
+  );
+}
+
 export function GitView() {
   const root = useApp((s) => s.root);
   const git = useApp((s) => s.gitState);
@@ -251,11 +351,17 @@ export function GitView() {
     setBranchSearch("");
     setBranchSearchOpen(false);
   }, [root, repositoryPath, git.session]);
+  const pinnedBranchRefs = usePinnedBranches(repositoryPath);
+  const pinnedBranchSet = new Set(pinnedBranchRefs);
   const branchQuery = branchSearch.trim().toLowerCase();
   const matchedBranches = branchQuery
     ? (info?.branches.filter((branch) => branch.name.toLowerCase().includes(branchQuery)) ?? [])
     : (info?.branches ?? []);
-  const visibleBranches = sortBranches(matchedBranches);
+  const visibleBranches = sortBranches(matchedBranches, pinnedBranchSet);
+  const pinnedVisibleCount = visibleBranches.reduce(
+    (count, item) => count + (pinnedBranchSet.has(branchReference(item)) ? 1 : 0),
+    0,
+  );
   const branchWorking = useRef(false);
   useEffect(() => {
     if (repositoryPath && selected !== repositoryPath) {
@@ -370,9 +476,13 @@ export function GitView() {
     if (info.upstream) {
       return request;
     }
+    const pinned = repositoryPath ? new Set(getPinnedBranches(repositoryPath)) : undefined;
     const target = await choose(
       "Select Branch to Pull",
-      sortBranches(info.branches.filter((b) => b.remote)).map((b) => ({
+      sortBranches(
+        info.branches.filter((b) => b.remote),
+        pinned,
+      ).map((b) => ({
         id: b.name,
         label: b.name,
       })),
@@ -474,7 +584,10 @@ export function GitView() {
   const chooseBranch = (branches: GitInfo["branches"]) =>
     choose(
       "Select Local Tracking Branch",
-      sortBranches(branches).map((b) => ({
+      sortBranches(
+        branches,
+        repositoryPath ? new Set(getPinnedBranches(repositoryPath)) : undefined,
+      ).map((b) => ({
         id: b.name,
         label: b.name,
         description: b.upstream ?? undefined,
@@ -737,81 +850,44 @@ export function GitView() {
                   </p>
                 )}
                 {info &&
-                  visibleBranches.map((b) => {
+                  visibleBranches.map((b, index) => {
                     const branchKey = `${repository.path}:${b.remote}:${b.name}`;
-                    const switching = switchingBranch === branchKey;
-                    const target = branchSwitchTarget(b, info.branches);
-                    const switchDisabled = branchDisabled || target.kind === "blocked";
-                    const switchToBranch = () =>
-                      branchAction(() => switchBranch(repository.path, b, chooseBranch), branchKey);
-                    let branchIcon;
-                    if (b.remote) {
-                      branchIcon = "cloud";
-                    } else {
-                      if (b.current) {
-                        branchIcon = "check";
-                      } else {
-                        branchIcon = b.worktree ? "worktree" : "git-branch";
-                      }
-                    }
+                    const pinned = pinnedBranchSet.has(branchReference(b));
+                    const pinnedEnd =
+                      pinned &&
+                      pinnedVisibleCount > 0 &&
+                      pinnedVisibleCount < visibleBranches.length &&
+                      index === pinnedVisibleCount - 1;
                     return (
-                      <div
+                      <GitBranchRow
                         key={`${b.remote}:${b.name}`}
-                        className={`git-branch-row flex items-center gap-[6px] min-h-[29px] ${gitStyles["git-branch-row"]}`}
-                      >
-                        <button
-                          title={b.name}
-                          aria-label={b.name}
-                          aria-current={b.current ? "true" : undefined}
-                          aria-busy={switching}
-                          disabled={switchDisabled}
-                          onClick={() => void switchToBranch()}
-                        >
-                          <Icon name={branchIcon} />
-                          <span>{b.name}</span>
-                          {b.worktree && <small>worktree</small>}
-                        </button>
-                        <div
-                          className={`git-branch-actions flex items-center shrink-0 gap-[2px] ${gitStyles["git-branch-actions"]}`}
-                        >
-                          <IconButton
-                            icon="add"
-                            label={`Create Branch from ${b.name}`}
-                            disabled={branchDisabled}
-                            onClick={() =>
-                              void branchAction(() => createBranch(repository.path, b))
+                        branch={b}
+                        branches={info.branches}
+                        pinned={pinned}
+                        pinnedEnd={pinnedEnd}
+                        branchDisabled={branchDisabled}
+                        switching={switchingBranch === branchKey}
+                        onSwitch={() =>
+                          void branchAction(
+                            () => switchBranch(repository.path, b, chooseBranch),
+                            branchKey,
+                          )
+                        }
+                        onCreate={() => void branchAction(() => createBranch(repository.path, b))}
+                        onDelete={() =>
+                          void branchAction(async () => {
+                            if (
+                              await runGitOperation(repository.path, {
+                                kind: "deleteBranch",
+                                branch: b.name,
+                              })
+                            ) {
+                              unpinBranch(repository.path, b);
                             }
-                          />
-                          <IconButton
-                            icon="copy"
-                            label={`Copy Branch Name ${b.name}`}
-                            onClick={() => void copyBranchName(b).catch(report)}
-                          />
-                          {!b.remote && (
-                            <IconButton
-                              icon="trash"
-                              label={`Delete Branch ${b.name}`}
-                              disabled={branchDisabled || b.current || b.worktree}
-                              onClick={() =>
-                                void branchAction(() =>
-                                  runGitOperation(repository.path, {
-                                    kind: "deleteBranch",
-                                    branch: b.name,
-                                  }),
-                                )
-                              }
-                            />
-                          )}
-                        </div>
-                        {switching && (
-                          <span role="status" aria-label={`Switching to ${b.name}`}>
-                            <span
-                              className={`spinner block w-3 h-3 shrink-0 border-[2px] border-button-secondary rounded-full ${workbenchStyles["spinner"]}`}
-                              aria-hidden="true"
-                            />
-                          </span>
-                        )}
-                      </div>
+                          })
+                        }
+                        onTogglePin={() => togglePinnedBranch(repository.path, b)}
+                      />
                     );
                   })}
               </div>

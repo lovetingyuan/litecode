@@ -212,12 +212,28 @@
   min-width: 0;
   padding: 4px;
 }
+.git-branch-row[data-pinned-end="true"] {
+  border-bottom: 1px solid var(--lc-border-panel);
+}
 .git-branch-actions {
   display: none;
 }
+.git-branch-row[data-pinned="true"] :global(.git-branch-actions),
 .git-branch-row:hover :global(.git-branch-actions),
 .git-branch-row:focus-within :global(.git-branch-actions) {
   display: flex;
+}
+.git-branch-row[data-pinned="true"]:not(:hover):not(:focus-within)
+  :global(.git-branch-actions)
+  > button:not([data-pinned="true"]) {
+  display: none;
+}
+.git-branch-actions > button[data-pinned="true"] {
+  color: var(--lc-muted);
+}
+.git-branch-row:hover .git-branch-actions > button[data-pinned="true"],
+.git-branch-row:focus-within .git-branch-actions > button[data-pinned="true"] {
+  color: var(--lc-foreground);
 }
 .git-branch-actions :global(.icon-button) {
   width: 24px;

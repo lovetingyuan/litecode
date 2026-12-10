@@ -153,6 +153,30 @@ describe("branch targets", () => {
       ],
     );
   });
+  it("sorts pinned local and remote branches above unpinned branches including the current branch", () => {
+    const branches = [
+      local("origin/zeta", { remote: true }),
+      local("beta"),
+      local("origin/alpha", { remote: true }),
+      local("main", { current: true }),
+      local("alpha"),
+      local("release"),
+    ];
+    const pinned = new Set([
+      branchReference(local("release")),
+      branchReference(local("origin/zeta", { remote: true })),
+    ]);
+    expect(
+      sortBranches(branches, pinned).map((b) => `${b.remote ? "remote" : "local"}:${b.name}`),
+    ).toEqual([
+      "local:release",
+      "remote:origin/zeta",
+      "local:main",
+      "local:alpha",
+      "local:beta",
+      "remote:origin/alpha",
+    ]);
+  });
 });
 
 describe("branch operations", () => {
