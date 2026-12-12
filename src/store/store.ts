@@ -1,5 +1,6 @@
 import { create } from "zustand";
-import { stripErrorStack } from "../core/errorMessage";
+import { formatErrorNotice, stripErrorStack } from "../core/errorMessage";
+import type { ErrorNoticeOptions, NotifyOptions } from "../types/notification";
 import type { GitTab } from "../types/gitHistory";
 import type {
   Doc,
@@ -69,6 +70,8 @@ type State = {
   dataDir: string;
   quick: string | QuickPick | null;
   notice: string | null;
+  noticeId: number;
+  noticeDetails: string | null;
   noticeLink: string | null;
   noticeOpenFolder: (() => void) | null;
   searchSessions: SearchSession[];
@@ -124,6 +127,8 @@ export const useApp = create<State>((set) => ({
   cursor: { line: 1, column: 1, selected: 0 },
   quick: null,
   notice: null,
+  noticeId: 0,
+  noticeDetails: null,
   noticeLink: null,
   noticeOpenFolder: null,
   keybindings: [],
@@ -172,9 +177,30 @@ export const activeDoc = () => {
   const id = s.groups.find((g) => g.id === s.activeGroup)?.active;
   return id ? s.docs[id] : undefined;
 };
-export const notify = (message: string, openFolder: (() => void) | null = null) =>
-  setApp({
-    notice: stripErrorStack(message) || "The operation failed.",
+export const notify = (
+  message: string,
+  optionsOrOpenFolder: NotifyOptions | (() => void) | null = null,
+) => {
+  const options: NotifyOptions =
+    typeof optionsOrOpenFolder === "function"
+      ? { openFolder: optionsOrOpenFolder }
+      : (optionsOrOpenFolder ?? {});
+  const trimmed = message.trim();
+  const stripped = stripErrorStack(message);
+  const notice = stripped || "The operation failed.";
+  const inferredDetails = trimmed && stripped !== trimmed ? trimmed : null;
+  const details = options.details?.trim() || inferredDetails;
+  setApp((state) => ({
+    notice,
+    noticeId: state.noticeId + 1,
+    noticeDetails: details && details !== notice ? details : null,
     noticeLink: null,
-    noticeOpenFolder: openFolder,
-  });
+    noticeOpenFolder: options.openFolder ?? null,
+  }));
+};
+export const notifyError = (error: unknown, options?: string | ErrorNoticeOptions) => {
+  const normalized: ErrorNoticeOptions =
+    typeof options === "string" ? { prefix: options } : (options ?? {});
+  const { message, details } = formatErrorNotice(error, normalized);
+  notify(message, { details });
+};

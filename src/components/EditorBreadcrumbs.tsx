@@ -7,8 +7,7 @@ import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { Popover } from "@base-ui/react/popover";
 import { FileTree, useFileTree } from "@pierre/trees/react";
 import { themeToTreeStyles } from "@pierre/trees";
-import { useApp, notify } from "../store/store";
-import { errorMessage } from "../core/bridge";
+import { useApp, notifyError } from "../store/store";
 import { join, normalize, openPath, pathTitle } from "../editor/documents";
 import { workspaceDirectories } from "../explorer/workspaceTree";
 import { attachBreadcrumbTree, breadcrumbSegments } from "../explorer/breadcrumbTree";
@@ -255,7 +254,7 @@ function BreadcrumbPicker({
     }
     const full = join(cache.root, tree.toWorkspacePath(path));
     close();
-    void openPath(full, { group: groupId, pinned }).catch((error) => notify(errorMessage(error)));
+    void openPath(full, { group: groupId, pinned }).catch((error) => notifyError(error));
   }
   const state = adapter.current?.state();
   const busy = !state || state.status === "unloaded" || state.status === "loading";

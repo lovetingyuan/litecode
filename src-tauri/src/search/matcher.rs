@@ -100,9 +100,7 @@ impl Matcher {
         let whole_file = needs_whole_file(query);
         if !query.regex && query.case_sensitive && !whole_file {
             return Ok(Self {
-                kind: Kind::Literal(Arc::new(
-                    Finder::new(query.text.as_bytes()).into_owned(),
-                )),
+                kind: Kind::Literal(Arc::new(Finder::new(query.text.as_bytes()).into_owned())),
                 whole_word: query.whole_word,
                 whole_file: false,
                 prefilter: None,
@@ -267,8 +265,25 @@ fn needs_whole_file(query: &Query) -> bool {
             && matches!(
                 chars.next(),
                 Some(
-                    'n' | 'r' | 's' | 'W' | 'D' | 'R' | 'v' | 'x' | 'u' | 'o' | '0' | 'A' | 'z'
-                        | 'Z' | 'G' | 'K' | 'p' | 'P' | 'Q' | '1'..='9',
+                    'n' | 'r'
+                        | 's'
+                        | 'W'
+                        | 'D'
+                        | 'R'
+                        | 'v'
+                        | 'x'
+                        | 'u'
+                        | 'o'
+                        | '0'
+                        | 'A'
+                        | 'z'
+                        | 'Z'
+                        | 'G'
+                        | 'K'
+                        | 'p'
+                        | 'P'
+                        | 'Q'
+                        | '1'..='9',
                 )
             )
         {

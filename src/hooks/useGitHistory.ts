@@ -7,7 +7,7 @@ import {
   shouldKeepHistoryOnRefresh,
   shouldLoadMoreHistory,
 } from "../git/history";
-import { notify } from "../store/store";
+import { notifyError } from "../store/store";
 import type { GitHistoryCommit } from "../types/gitHistory";
 import type { GitRepository } from "../types/types";
 
@@ -187,7 +187,7 @@ export function useGitHistory({
           setHistory((prev) => ({ ...prev, loading: false, loadingMore: false, error: message }));
           return;
         }
-        notify(message);
+        notifyError(reason);
         setHistory((prev) => ({ ...prev, loading: false, loadingMore: false }));
       });
   }, [active, busy, contextKey, infoVersion, attempt, repository.path]);

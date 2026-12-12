@@ -3,8 +3,7 @@ import mediaPreviewStyles from "./MediaPreview.module.css";
 import { Menu } from "@base-ui/react/menu";
 import { patchMediaView } from "../editor/documents";
 import { previewHtml, useHtmlPreviews } from "../core/htmlPreview";
-import { errorMessage } from "../core/bridge";
-import { notify, useApp } from "../store/store";
+import { notifyError, useApp } from "../store/store";
 import { isWorkspacePackageDocument } from "../packages/document";
 import {
   formatFileSize,
@@ -171,7 +170,7 @@ export function EditorViewMenu({ doc, group }: Readonly<{ doc: Doc; group: Group
                 disabled={previewStarting}
                 onClick={() => {
                   if (option.mode === "html") {
-                    void previewHtml(doc.id).catch((error) => notify(errorMessage(error)));
+                    void previewHtml(doc.id).catch((error) => notifyError(error));
                   } else {
                     patchMediaView(group.id, doc.id, { mode: option.mode });
                   }

@@ -1,8 +1,7 @@
 import welcomeStyles from "./WelcomePage.module.css";
-import { errorMessage } from "../core/bridge";
 import { execute, openFolder } from "../core/commands";
 import { basename, visiblePath } from "../editor/documents";
-import { notify, useApp } from "../store/store";
+import { notifyError, useApp } from "../store/store";
 import { Icon } from "./ui";
 
 const startActions = [
@@ -62,9 +61,7 @@ export function WelcomePage() {
                       type="button"
                       className={`welcome-recent flex items-baseline gap-5 max-w-full py-1 px-0 text-[18px] leading-[26px] text-left rounded-[2px] ${welcomeStyles["welcome-recent"]}`}
                       title={visiblePath(path)}
-                      onClick={() =>
-                        void openFolder(undefined, path).catch((e) => notify(errorMessage(e)))
-                      }
+                      onClick={() => void openFolder(undefined, path).catch((e) => notifyError(e))}
                     >
                       <span
                         className={`welcome-recent-name shrink-0 max-w-[50%] overflow-hidden text-ellipsis whitespace-nowrap ${welcomeStyles["welcome-recent-name"]}`}

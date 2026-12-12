@@ -351,23 +351,9 @@
 .notification {
   box-shadow: 0 4px 20px var(--lc-shadow-terminal);
 }
-.notification > :global(.codicon[class*="codicon-"]) {
-  color: var(--lc-link-hover);
-  margin-top: 2px;
-}
-.notification p {
-  white-space: pre-wrap;
-  word-break: break-word;
-  flex: 1;
-  margin: 0;
-  line-height: 20px;
-}
 .notification a {
   color: var(--welcome-link, var(--lc-link));
   text-decoration: underline;
-}
-.notification > :global(.icon-button) {
-  margin-top: -3px;
 }
 .context-menu {
   box-shadow: 0 4px 14px var(--lc-shadow-widget);

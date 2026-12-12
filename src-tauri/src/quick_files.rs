@@ -1,12 +1,9 @@
-use crate::sync::MutexExt;
 use crate::error::{AppError, Result};
+use crate::sync::MutexExt;
 use ignore::{WalkBuilder, WalkState, overrides::OverrideBuilder};
 use serde::Serialize;
 use serde_json::Value;
-use std::{
-    path::Path,
-    sync::Mutex,
-};
+use std::{path::Path, sync::Mutex};
 use tauri::WebviewWindow;
 
 #[derive(Serialize)]
@@ -120,9 +117,7 @@ struct LocalPaths<'a> {
 impl Drop for LocalPaths<'_> {
     fn drop(&mut self) {
         if !self.local.is_empty() {
-            self.shared
-                .lock_recover()
-                .extend(self.local.drain(..));
+            self.shared.lock_recover().extend(self.local.drain(..));
         }
     }
 }

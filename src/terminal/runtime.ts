@@ -10,7 +10,7 @@ import { readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { call, desktop, errorMessage } from "../core/bridge";
 import { manageWorkspaceTrust, trustedCall } from "../core/workspaceTrust";
-import { useApp, setApp, notify } from "../store/store";
+import { useApp, setApp, notifyError } from "../store/store";
 import { ask } from "../components/dialog";
 import { layoutGroups } from "../editor/editorLayout";
 import {
@@ -66,7 +66,7 @@ const sources = new Map<string, string>();
 let profilesRequest: Promise<void> | undefined;
 let bellContext: AudioContext | undefined;
 const get = (name: string) => terminalSetting(useApp.getState().settings, name);
-const report = (error: unknown) => notify(errorMessage(error));
+const report = (error: unknown) => notifyError(error);
 
 export async function refreshProfiles() {
   if (!desktop) {

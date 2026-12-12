@@ -114,6 +114,9 @@ pub struct AppState {
     pub tool_lock: tokio::sync::Mutex<()>,
     pub windows: Mutex<HashMap<String, WindowState>>,
     pub focused_windows: Mutex<Vec<String>>,
+    pub closing_windows: Mutex<HashSet<String>>,
+    pub startup_complete: AtomicBool,
+    pub exiting: AtomicBool,
     // Shared for ordinary saves/backups; exclusive for multi-file mutations.
     pub disk_lock: RwLock<()>,
     pub(crate) disk_operations: Mutex<HashMap<String, Weak<Mutex<()>>>>,
@@ -202,6 +205,120 @@ impl AppState {
         ordered
     }
 
+    pub fn ordered_open_windows_for_restore(
+        &self,
+        app: &tauri::AppHandle,
+        exclude: Option<&str>,
+    ) -> Vec<String> {
+        let mut ordered = self.ordered_open_windows(app);
+        if let Some(excluded) = exclude {
+            ordered.retain(|label| label != excluded);
+        }
+        // `ordered_open_windows` puts the most recently focused window first;
+        // reverse so restoration creates/focuses it last.
+        ordered.reverse();
+        ordered
+    }
+
+    pub fn persist_open_windows(&self, app: &tauri::AppHandle, exclude: Option<&str>) {
+        use std::sync::atomic::Ordering;
+        if !self.startup_complete.load(Ordering::Acquire) || self.exiting.load(Ordering::Acquire) {
+            return;
+        }
+        let windows = self.ordered_open_windows_for_restore(app, exclude);
+        if windows.is_empty() {
+            return;
+        }
+        let lock = self.disk_operation("windows".into());
+        let _guard = lock.lock_recover();
+        if let Err(error) = crate::window_session::save_open_windows(&self.data_dir, windows) {
+            crate::logging::warning("window_session_save_failed", None, &error.message);
+        }
+    }
+
+    pub fn finish_startup(&self, app: &tauri::AppHandle) {
+        use std::sync::atomic::Ordering;
+        self.startup_complete.store(true, Ordering::Release);
+        self.persist_open_windows(app, None);
+    }
+
+    pub fn begin_exit_snapshot(&self, app: &tauri::AppHandle) -> Result<()> {
+        use std::sync::atomic::Ordering;
+        self.exiting.store(true, Ordering::Release);
+        let windows = self.ordered_open_windows_for_restore(app, None);
+        if windows.is_empty() {
+            return Ok(());
+        }
+        let lock = self.disk_operation("windows".into());
+        let _guard = lock.lock_recover();
+        crate::window_session::save_open_windows(&self.data_dir, windows)
+    }
+
+    pub fn mark_window_closing(&self, app: &tauri::AppHandle, label: &str) {
+        use std::sync::atomic::Ordering;
+        use tauri::Manager;
+        if !self.startup_complete.load(Ordering::Acquire) || self.exiting.load(Ordering::Acquire) {
+            return;
+        }
+        let open_keys: Vec<String> = app.webview_windows().into_keys().collect();
+        let all_closing = {
+            let mut closing = self.closing_windows.lock_recover();
+            closing.insert(label.to_string());
+            !open_keys.is_empty() && open_keys.iter().all(|key| closing.contains(key))
+        };
+        if all_closing && let Err(error) = self.begin_exit_snapshot(app) {
+            crate::logging::warning("window_session_save_failed", Some(label), &error.message);
+        }
+    }
+
+    pub fn cancel_window_close(&self, app: &tauri::AppHandle, label: &str) {
+        use std::sync::atomic::Ordering;
+        self.closing_windows.lock_recover().remove(label);
+        self.exiting.store(false, Ordering::Release);
+        self.persist_open_windows(app, None);
+    }
+
+    pub fn window_destroyed(&self, app: &tauri::AppHandle, label: &str) {
+        self.closing_windows.lock_recover().remove(label);
+        self.persist_open_windows(app, Some(label));
+    }
+
+    pub fn prepare_update_restart(
+        &self,
+        app: &tauri::AppHandle,
+        from_version: &str,
+        target_version: &str,
+    ) -> Result<()> {
+        use std::sync::atomic::Ordering;
+        let windows = self.ordered_open_windows_for_restore(app, None);
+        let restart = crate::window_session::UpdateRestart {
+            from_version: from_version.to_string(),
+            target_version: target_version.to_string(),
+            launch_args: crate::window_session::current_launch_args(),
+        };
+        self.exiting.store(true, Ordering::Release);
+        let lock = self.disk_operation("windows".into());
+        let _guard = lock.lock_recover();
+        if let Err(error) =
+            crate::window_session::save_update_restart(&self.data_dir, windows, restart)
+        {
+            self.exiting.store(false, Ordering::Release);
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    pub fn cancel_update_restart(&self, app: &tauri::AppHandle) {
+        use std::sync::atomic::Ordering;
+        self.exiting.store(false, Ordering::Release);
+        let windows = self.ordered_open_windows_for_restore(app, None);
+        let lock = self.disk_operation("windows".into());
+        let _guard = lock.lock_recover();
+        if let Err(error) = crate::window_session::clear_update_restart(&self.data_dir, windows) {
+            crate::logging::warning("window_session_clear_failed", None, &error.message);
+        }
+    }
+
     pub fn window_for_root(&self, app: &tauri::AppHandle, root: &Path) -> Option<String> {
         let ordered = self.ordered_open_windows(app);
         let windows = self.windows.lock_recover();
@@ -226,9 +343,11 @@ impl AppState {
                 .enumerate()
                 .filter_map(|(rank, label)| {
                     let root = windows.get(label)?.root.as_deref()?;
-                    target_path
-                        .starts_with(root)
-                        .then_some((root.components().count(), std::cmp::Reverse(rank), label))
+                    target_path.starts_with(root).then_some((
+                        root.components().count(),
+                        std::cmp::Reverse(rank),
+                        label,
+                    ))
                 })
                 .max_by_key(|&(depth, rev_rank, _)| (depth, rev_rank))
                 .map(|(_, _, label)| label.clone());
@@ -516,9 +635,7 @@ impl AppState {
             else {
                 continue;
             };
-            if !label.starts_with("editor-")
-                || !label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
-            {
+            if !crate::window_session::valid_window_label(label) {
                 continue;
             }
             let value = crate::configuration::read_json(&entry.path(), &mut warnings);
@@ -874,7 +991,7 @@ mod tests {
     }
 
     #[test]
-    fn recovery_discovers_dirty_secondary_windows_without_reusing_or_deleting_sessions() {
+    fn recovery_discovers_dirty_windows_without_reusing_or_deleting_sessions() {
         let dir = tempfile::tempdir().unwrap();
         let state = AppState {
             data_dir: dir.path().into(),
@@ -903,11 +1020,11 @@ mod tests {
         fs::write(dir.path().join("session-editor-bad.json"), "broken").unwrap();
         assert_eq!(
             state.recovery_windows().unwrap(),
-            vec!["editor-empty-123-0", "editor-project"]
+            vec!["editor-empty-123-0", "editor-project", "main"]
         );
         assert_eq!(
             state.recovery_windows().unwrap(),
-            vec!["editor-empty-123-0", "editor-project"]
+            vec!["editor-empty-123-0", "editor-project", "main"]
         );
         assert!(dir.path().join("session-editor-empty-123-0.json").is_file());
         assert!(!state.startup_warnings.lock_recover().is_empty());

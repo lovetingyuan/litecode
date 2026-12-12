@@ -80,6 +80,7 @@ vi.mock("../store/store", () => ({
   useApp: { getState: () => mocks.state },
   setApp: vi.fn(),
   notify: vi.fn(),
+  notifyError: vi.fn(),
 }));
 vi.mock("./monaco", () => ({ monaco: {} }));
 vi.mock("./documents", () => ({ models: mocks.models, visiblePath: (path: string) => path }));

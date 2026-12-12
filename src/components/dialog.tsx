@@ -4,7 +4,7 @@ import { useRef } from "react";
 import { Dialog } from "@base-ui/react/dialog";
 import { Icon, IconButton, LoadingButton } from "./ui";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { notify } from "../store/store";
+import { notifyError } from "../store/store";
 import { errorMessage } from "../core/bridge";
 import type { DialogOptions, DialogRequest, InputAction } from "../types/dialog";
 
@@ -194,7 +194,7 @@ export function DialogHost() {
                   className="text-focus hover:underline"
                   onClick={(event) => {
                     event.preventDefault();
-                    void openUrl(link.url).catch((error) => notify(errorMessage(error)));
+                    void openUrl(link.url).catch((error) => notifyError(error));
                   }}
                 >
                   {link.label}

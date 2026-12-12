@@ -1,6 +1,14 @@
 import { monaco, languageFor, loadSyntax } from "./monaco";
 import { call, desktop, errorMessage } from "../core/bridge";
-import { useApp, setApp, notify, activeDoc, searchSession, primarySearchId } from "../store/store";
+import {
+  useApp,
+  setApp,
+  notify,
+  notifyError,
+  activeDoc,
+  searchSession,
+  primarySearchId,
+} from "../store/store";
 import { ask } from "../components/dialog";
 import type {
   DiskDocument,
@@ -436,7 +444,7 @@ function armBackupTimer() {
         if (epoch !== documentEpoch) {
           return;
         }
-        notify(`Backup failed: ${errorMessage(e)}`);
+        notifyError(e, "Backup failed");
         backupRetryDelay = Math.min(30_000, backupRetryDelay ? backupRetryDelay * 2 : 1000);
         backupRetryAt = Date.now() + backupRetryDelay;
         armBackupTimer();
@@ -680,7 +688,7 @@ function organizeOpenedSettings(id: string, path: string) {
           m.pushStackElement();
         }
       } catch (error) {
-        notify(`Settings were not organized: ${errorMessage(error)}`);
+        notifyError(error, "Settings were not organized");
       }
     }
   }
@@ -1075,7 +1083,7 @@ export async function autoSave(reason: AutoSaveMode, id?: string) {
     try {
       await saveDocument(documentId, false, mode);
     } catch (e) {
-      notify(errorMessage(e));
+      notifyError(e);
     }
   }
 }
@@ -1252,7 +1260,7 @@ async function persistDocument(
         }>("configuration");
         setApp({ settings: config.settings, keybindings: config.keybindings ?? [] });
       } catch (e) {
-        notify(`Configuration was saved but not activated: ${errorMessage(e)}`);
+        notifyError(e, "Configuration was saved but not activated");
       }
     }
     await checkpoint();
@@ -1338,7 +1346,7 @@ async function saveDocument(
         try {
           await formatModel(m);
         } catch (e) {
-          notify(`Formatting failed; saving the current buffer: ${errorMessage(e)}`);
+          notifyError(e, "Formatting failed; saving the current buffer");
         }
       }
       await persistDocument(
@@ -1929,7 +1937,7 @@ function handleRefreshError(doc: Doc, e: unknown, isCurrent: () => boolean) {
       patchDoc(doc.id, { kind: "binary", imageSize: undefined, pdfInfo: undefined });
     }
   } else {
-    notify(`Could not refresh ${doc.name}: ${errorMessage(e)}`);
+    notifyError(e, `Could not refresh ${doc.name}`);
   }
 }
 

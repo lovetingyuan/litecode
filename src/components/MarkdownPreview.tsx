@@ -3,12 +3,12 @@ import { memo, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStor
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { errorMessage, mediaSource } from "../core/bridge";
+import { mediaSource } from "../core/bridge";
 import { models, openPath, patchMediaView } from "../editor/documents";
 import { markdownHeadingIds, markdownImageTarget, resolveMarkdownUrl } from "../utils/markdown";
 import { codeLanguage, loadSyntax, monaco } from "../editor/monaco";
 import { previewFontStyle } from "../editor/font";
-import { notify, useApp } from "../store/store";
+import { notifyError, useApp } from "../store/store";
 import type { Doc, Group } from "../types/types";
 
 export function MarkdownPreview({ doc, group }: Readonly<{ doc: Doc; group: Group }>) {
@@ -119,7 +119,7 @@ const MarkdownContent = memo(function MarkdownContent({
             event.preventDefault();
             const article = event.currentTarget.closest<HTMLElement>(".markdown-preview");
             if (article) {
-              void follow(href, article).catch((error) => notify(errorMessage(error)));
+              void follow(href, article).catch((error) => notifyError(error));
             }
           }}
         >

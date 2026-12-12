@@ -139,7 +139,8 @@ impl PathFilter {
             let when = value["when"].as_str().map(str::to_owned);
             if value == true || when.is_some() {
                 let absolute = is_absolute(&pattern.replace('\\', "/"));
-                let compiled = compile([visible(Path::new(&pattern)).trim_end_matches('/').into()])?;
+                let compiled =
+                    compile([visible(Path::new(&pattern)).trim_end_matches('/').into()])?;
                 if absolute || when.is_some() {
                     walk_exclusions.push(Exclusion {
                         pattern: compiled.clone(),
@@ -174,12 +175,7 @@ impl PathFilter {
 
     /// Fast filter for entries already pruned by `WalkBuilder` (whose relative `true`
     /// exclusions were already enforced via `OverrideBuilder`).
-    pub(super) fn accepts_walked(
-        &self,
-        path: &Path,
-        relative: &str,
-        root: &Path,
-    ) -> Result<bool> {
+    pub(super) fn accepts_walked(&self, path: &Path, relative: &str, root: &Path) -> Result<bool> {
         if self.is_trivial_for_walk() {
             return Ok(true);
         }

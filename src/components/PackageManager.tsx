@@ -1,6 +1,5 @@
 import { useState } from "react";
-import { errorMessage } from "../core/bridge";
-import { notify } from "../store/store";
+import { notifyError } from "../store/store";
 import { runPackageCommand } from "../packages/commands";
 import { updateArguments } from "../packages/manifest";
 import { usePackageManager } from "../packages/usePackageManager";
@@ -22,7 +21,7 @@ export function PackageManager({ doc }: Readonly<{ doc: Doc }>) {
     try {
       await runPackageCommand(root, doc, args);
     } catch (error) {
-      notify(errorMessage(error));
+      notifyError(error);
     } finally {
       setBusy(false);
     }
@@ -110,7 +109,7 @@ export function PackageManager({ doc }: Readonly<{ doc: Doc }>) {
                 busy={busy}
                 disabled={unavailable || !snapshot || !!error}
                 update={(dependency, latest) =>
-                  void update(dependency, latest).catch((error) => notify(errorMessage(error)))
+                  void update(dependency, latest).catch((error) => notifyError(error))
                 }
               />
             </section>

@@ -1,10 +1,11 @@
-import { errorMessage } from "../core/errorMessage";
+import { formatErrorNotice } from "../core/errorMessage";
 import type { DirectorySnapshot, WorkspaceSymbolicLink } from "../types/types";
 export type DirectoryState = {
   paths: string[];
   symlinks?: ReadonlyMap<string, WorkspaceSymbolicLink>;
   status: "unloaded" | "loading" | "loaded" | "stale" | "failed";
   error?: string;
+  errorDetails?: string;
   warnings: string[];
   dirty: boolean;
   promise?: Promise<void>;
@@ -162,7 +163,9 @@ export class DirectoryCache {
         return "stop";
       }
       entry.status = "failed";
-      entry.error = errorMessage(error, "Could not load the folder.");
+      const notice = formatErrorNotice(error, { fallback: "Could not load the folder." });
+      entry.error = notice.message;
+      entry.errorDetails = notice.details ?? undefined;
     }
     return "continue";
   }
@@ -191,6 +194,7 @@ export class DirectoryCache {
           entry.dirty = false;
           entry.status = "loading";
           entry.error = undefined;
+          entry.errorDetails = undefined;
           await this.emit();
           if ((await this.loadDirectoryEntry(path, entry)) === "stop") {
             break;

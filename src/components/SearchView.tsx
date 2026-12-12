@@ -9,7 +9,7 @@ import {
   type CSSProperties,
   type KeyboardEvent,
 } from "react";
-import { useApp, notify, patchSearch, primarySearchId, searchSession } from "../store/store";
+import { useApp, notifyError, patchSearch, primarySearchId, searchSession } from "../store/store";
 import {
   activateSearchTab,
   cancelSearch,
@@ -24,7 +24,7 @@ import {
 } from "../search/search";
 import { basename, relative, splitGroup } from "../editor/documents";
 import { FileIcon, Icon, IconButton } from "./ui";
-import { errorMessage, desktop } from "../core/bridge";
+import { desktop } from "../core/bridge";
 import { ask } from "./dialog";
 import { revealInTree } from "./Explorer";
 import { EditorTabsScrollbar } from "./EditorGroup";
@@ -347,7 +347,7 @@ function SearchPanel({ id }: Readonly<{ id: string }>) {
     try {
       await replace();
     } catch (e) {
-      notify(errorMessage(e));
+      notifyError(e);
     }
   }
   async function copy(text: string) {
@@ -694,7 +694,7 @@ function SearchPanel({ id }: Readonly<{ id: string }>) {
               if (row.kind !== "match") {
                 toggle(row.path);
               } else {
-                void openMatch(row.match).catch((e) => notify(errorMessage(e)));
+                void openMatch(row.match).catch((e) => notifyError(e));
               }
             }
             changeResultExpansion(e, row);
@@ -727,7 +727,7 @@ function SearchPanel({ id }: Readonly<{ id: string }>) {
                   if (row.kind !== "match") {
                     toggle(row.path);
                   } else {
-                    void openMatch(row.match).catch((e) => notify(errorMessage(e)));
+                    void openMatch(row.match).catch((e) => notifyError(e));
                   }
                 }}
                 onContextMenu={(e) => {

@@ -873,9 +873,7 @@ pub async fn notepad_set_sort(
     open_tabs: Option<Vec<String>>,
 ) -> Result<NotepadSnapshot> {
     crate::state::blocking(window, move |window, state: &AppState| {
-        let snapshot = state
-            .notepad
-            .set_sort(&state.data_dir, sort, open_tabs)?;
+        let snapshot = state.notepad.set_sort(&state.data_dir, sort, open_tabs)?;
         emit_change(&window, &snapshot, None);
         Ok(snapshot)
     })
@@ -1041,7 +1039,9 @@ fn image_filter_for_extension(ext: &str) -> (&'static str, &'static [&'static st
         "tif" | "tiff" => ("TIFF Image", &["tif", "tiff"]),
         _ => (
             "Image Files",
-            &["png", "jpg", "jpeg", "webp", "gif", "bmp", "svg", "avif", "ico"],
+            &[
+                "png", "jpg", "jpeg", "webp", "gif", "bmp", "svg", "avif", "ico",
+            ],
         ),
     }
 }
@@ -1250,7 +1250,10 @@ mod tests {
             )
             .unwrap();
         assert_eq!(sorted.sort, "title");
-        assert_eq!(Service::default().load(dir.path()).unwrap().snapshot.sort, "title");
+        assert_eq!(
+            Service::default().load(dir.path()).unwrap().snapshot.sort,
+            "title"
+        );
     }
 
     #[test]
@@ -1267,7 +1270,10 @@ mod tests {
             sanitize_image_filename("C:\\Users\\demo\\截图 01", "webp"),
             "截图 01.webp"
         );
-        assert_eq!(sanitize_image_filename("   ...  ", "png"), "pasted-image.png");
+        assert_eq!(
+            sanitize_image_filename("   ...  ", "png"),
+            "pasted-image.png"
+        );
         assert_eq!(normalize_image_extension(Some(".JPEG")), "jpeg");
         assert_eq!(normalize_image_extension(Some("../bad")), "png");
         assert_eq!(image_filter_for_extension("jpeg").0, "JPEG Image");

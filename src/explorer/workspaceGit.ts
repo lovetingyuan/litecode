@@ -1,5 +1,5 @@
-import { call, errorMessage } from "../core/bridge";
-import { useApp, setApp, notify } from "../store/store";
+import { call } from "../core/bridge";
+import { useApp, setApp, notify, notifyError } from "../store/store";
 import type { GitSnapshot } from "../types/types";
 import { reconcileGitSnapshot } from "../git/snapshot";
 import { directoryPath, type DirectoryCache } from "./directoryCache";
@@ -65,7 +65,7 @@ export function refreshGit(
           applied = applyGitSnapshot(cache, gitState, infoChanged);
         } catch (error) {
           if (!cache.disposed) {
-            notify(errorMessage(error));
+            notifyError(error);
           }
         } finally {
           // Retry invalidated metadata on the next refresh after a failed status read.

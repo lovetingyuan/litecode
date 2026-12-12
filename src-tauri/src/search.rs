@@ -175,7 +175,8 @@ impl Budget {
         if self.is_stopped() {
             return 0;
         }
-        self.limit.saturating_sub(self.count.load(Ordering::Acquire))
+        self.limit
+            .saturating_sub(self.count.load(Ordering::Acquire))
     }
 
     /// Reserves slots for `matches`, truncating any overflow past `limit`.
@@ -871,7 +872,10 @@ mod tests {
         let result = &matches[0];
         let start = multi_text.find("🙂x\r\nse").unwrap();
         let end = start + "🙂x\r\nse".len();
-        assert_eq!((result.line, result.column), byte_position(multi_text, start, 1));
+        assert_eq!(
+            (result.line, result.column),
+            byte_position(multi_text, start, 1)
+        );
         assert_eq!(
             (result.end_line, result.end_column),
             byte_position(multi_text, end, 1)

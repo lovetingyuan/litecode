@@ -17,9 +17,8 @@ import { FileTree, useFileTree, useFileTreeSelection } from "@pierre/trees/react
 import { treeIcons } from "../explorer/treeIcons";
 import { themeToTreeStyles, type GitStatusEntry } from "@pierre/trees";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { useApp, setApp, notify } from "../store/store";
+import { useApp, setApp, notify, notifyError } from "../store/store";
 import { basename, normalize, scheduleBackup } from "../editor/documents";
-import { errorMessage } from "../core/bridge";
 import { openFolder } from "../core/commands";
 import { actionButtonClass, Icon, IconButton, FileIcon, LoadingButton } from "./ui";
 import { GitCommitDialog } from "./GitCommitDialog";
@@ -87,7 +86,7 @@ const syncActions: readonly [GitSyncKind, string, boolean][] = [
   ["pullRebase", "Pull (Rebase)", true],
   ["push", "Push", true],
 ];
-const report = (error: unknown) => notify(errorMessage(error));
+const report = (error: unknown) => notifyError(error);
 
 function gitStatusClass(status: string | undefined) {
   let statusClass;

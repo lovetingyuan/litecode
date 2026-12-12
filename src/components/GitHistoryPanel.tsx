@@ -1,12 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import gitStyles from "../styles/git.module.css";
 import workbenchStyles from "../styles/workbench.module.css";
-import { errorMessage } from "../core/bridge";
 import { visibleRange } from "../git/changes";
 import { HISTORY_ROW_HEIGHT, copyCommitHash } from "../git/history";
 import { blameAge } from "../git/lineBlame";
 import { useGitHistory } from "../hooks/useGitHistory";
-import { notify } from "../store/store";
+import { notifyError } from "../store/store";
 import type { GitHistoryCommit } from "../types/gitHistory";
 import type { GitRepository } from "../types/types";
 import { actionButtonClass, Icon, IconButton } from "./ui";
@@ -147,7 +146,7 @@ export function GitHistoryPanel(props: GitHistoryPanelProps) {
         clearTimeout(copyTimerRef.current);
         copyTimerRef.current = setTimeout(() => setCopiedSha(null), 1500);
       })
-      .catch((reason) => notify(errorMessage(reason)));
+      .catch((reason) => notifyError(reason));
   }
 
   const range = visibleRange(

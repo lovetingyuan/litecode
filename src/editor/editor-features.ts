@@ -22,8 +22,8 @@ import "@codingame/monaco-vscode-api/vscode/vs/editor/contrib/semanticTokens/bro
 import "@codingame/monaco-vscode-api/vscode/vs/editor/contrib/wordHighlighter/browser/wordHighlighter";
 import { getService, IOpenerService } from "@codingame/monaco-vscode-api";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { desktop, errorMessage } from "../core/bridge";
-import { notify } from "../store/store";
+import { desktop } from "../core/bridge";
+import { notifyError } from "../store/store";
 import { EditorExtensionsRegistry } from "@codingame/monaco-vscode-api/vscode/vs/editor/browser/editorExtensions";
 import { FormattingConflicts } from "@codingame/monaco-vscode-api/vscode/vs/editor/contrib/format/browser/format";
 import {
@@ -95,7 +95,7 @@ export async function configureLinkOpener() {
         await openUrl(url);
         return true;
       } catch (error) {
-        notify(errorMessage(error));
+        notifyError(error);
         return false;
       }
     },

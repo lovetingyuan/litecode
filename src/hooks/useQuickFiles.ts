@@ -2,8 +2,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, useTransition } 
 import FileWorker from "../quick-open/quickFiles.worker.ts?worker";
 import { QuickFileSearch } from "../quick-open/quickFileSearch";
 import type { QuickFile } from "../quick-open/quickFiles";
-import { notify } from "../store/store";
-import { call, errorMessage } from "../core/bridge";
+import { notify, notifyError } from "../store/store";
+import { call } from "../core/bridge";
 import type { IExpression } from "@codingame/monaco-vscode-api/vscode/vs/base/common/glob";
 
 const empty: QuickFile[] = [];
@@ -92,7 +92,7 @@ export function useQuickFiles(
         if (cancelled) {
           return;
         }
-        notify(errorMessage(error));
+        notifyError(error);
         setIndex({ input: indexInput, paths: [], excludes });
       });
     return () => {

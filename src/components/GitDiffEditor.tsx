@@ -5,7 +5,7 @@ import { diffOptions, editorOptions } from "../editor/settings";
 import { editors, diffEditors, models, autoSave } from "../editor/documents";
 import { installMergeConflictEditor } from "../editor/mergeConflictEditor";
 import { createGitDiffModels } from "../editor/gitDiffModels";
-import { useApp, setApp, notify } from "../store/store";
+import { useApp, setApp, notifyError } from "../store/store";
 import { attachGitSource, readGitDiff, openGitSource } from "../git/git";
 import { errorMessage } from "../core/bridge";
 import { IconButton } from "./ui";
@@ -234,7 +234,7 @@ export function GitDiffEditor({ doc, group }: Readonly<{ doc: Doc; group: Group 
             icon="go-to-file"
             label="Open Source File"
             onClick={() =>
-              void openGitSource(diff.repository, diff.path).catch((e) => notify(errorMessage(e)))
+              void openGitSource(diff.repository, diff.path).catch((e) => notifyError(e))
             }
           />
         </div>

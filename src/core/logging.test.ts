@@ -39,6 +39,51 @@ it("keeps stack traces out of user-facing errors while retaining the original fo
   expect(normalizeLogError({ message }).message).toBe(message);
 });
 
+it("preserves full error details alongside simplified notification summaries", async () => {
+  const { formatErrorNotice } = await import("./errorMessage");
+  const { notify, notifyError, useApp } = await import("../store/store");
+
+  const multiLine = {
+    code: "git",
+    message: "fatal: unable to access remote\nhint: check credentials",
+  };
+  expect(formatErrorNotice(multiLine)).toEqual({
+    message: "fatal: unable to access remote",
+    details: "Code: git\nfatal: unable to access remote\nhint: check credentials",
+  });
+
+  const longMessage = "x".repeat(240);
+  expect(
+    formatErrorNotice({ code: "formatter", message: longMessage }, { prefix: "Save failed" }),
+  ).toEqual({
+    message: "Save failed: The operation failed. (formatter)",
+    details: `Save failed\n\nCode: formatter\n${longMessage}`,
+  });
+
+  const cause = new Error("root cause");
+  const withCause = Object.assign(new Error("outer failure"), { cause });
+  const formatted = formatErrorNotice(withCause);
+  expect(formatted.message).toBe("outer failure");
+  expect(formatted.details).toContain("outer failure");
+  expect(formatted.details).toContain("Caused by:");
+  expect(formatted.details).toContain("root cause");
+
+  notifyError(multiLine);
+  expect(useApp.getState().notice).toBe("fatal: unable to access remote");
+  expect(useApp.getState().noticeDetails).toBe(
+    "Code: git\nfatal: unable to access remote\nhint: check credentials",
+  );
+
+  notify("Copied branch name: main");
+  expect(useApp.getState().notice).toBe("Copied branch name: main");
+  expect(useApp.getState().noticeDetails).toBeNull();
+
+  const rawWithStack = "Could not load file.\n    at load (file:///app.ts:1:2)";
+  notify(rawWithStack);
+  expect(useApp.getState().notice).toBe("Could not load file.");
+  expect(useApp.getState().noticeDetails).toBe(rawWithStack);
+});
+
 it("ignores expected control flow and native-owned update errors", async () => {
   const { logError, logCommandError } = await import("./logging");
   for (const code of [

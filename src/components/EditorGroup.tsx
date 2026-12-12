@@ -9,7 +9,7 @@ import {
   useState,
   type RefObject,
 } from "react";
-import { useApp, setApp, notify } from "../store/store";
+import { useApp, setApp, notify, notifyError } from "../store/store";
 import { monaco } from "../editor/monaco";
 import { editorOptions } from "../editor/settings";
 import { installMergeConflictEditor, navigateInlineConflict } from "../editor/mergeConflictEditor";
@@ -39,7 +39,7 @@ import {
 } from "../editor/documents";
 import { Menu } from "@base-ui/react/menu";
 import { splitDirections } from "../core/commands";
-import { errorMessage, call, channel } from "../core/bridge";
+import { call, channel } from "../core/bridge";
 import { FileIcon, Icon, IconButton } from "./ui";
 import { createSearchEditor } from "../search/search";
 import { EditorTabMenu } from "./EditorTabMenu";
@@ -179,7 +179,7 @@ export function EditorGroup({ group }: Readonly<{ group: Group }>) {
               pinned: true,
               line: Number(match[1]),
               column: Number(match[2]),
-            }).catch((e) => notify(errorMessage(e)));
+            }).catch((e) => notifyError(e));
             break;
           }
         }
@@ -260,7 +260,7 @@ export function EditorGroup({ group }: Readonly<{ group: Group }>) {
       try {
         await openPath(join(root, path), { pinned: true, group: group.id });
       } catch (error) {
-        notify(errorMessage(error));
+        notifyError(error);
       }
     }
   }
@@ -275,7 +275,7 @@ export function EditorGroup({ group }: Readonly<{ group: Group }>) {
           if (sticky) {
             setSticky(id, group.id, false);
           } else {
-            void closeDocument(id, group.id).catch((e) => notify(errorMessage(e)));
+            void closeDocument(id, group.id).catch((e) => notifyError(e));
           }
         }}
       >
@@ -379,7 +379,7 @@ export function EditorGroup({ group }: Readonly<{ group: Group }>) {
                   onDoubleClick={() => keepOpen(id, group.id)}
                   onAuxClick={(e) => {
                     if (e.button === 1 && !sticky) {
-                      void closeDocument(id, group.id).catch((e) => notify(errorMessage(e)));
+                      void closeDocument(id, group.id).catch((e) => notifyError(e));
                     }
                   }}
                   onKeyDown={(e) => {
@@ -388,7 +388,7 @@ export function EditorGroup({ group }: Readonly<{ group: Group }>) {
                       showDocument(id, { group: group.id });
                     }
                     if (e.key === "Delete" && !sticky) {
-                      void closeDocument(id, group.id).catch((e) => notify(errorMessage(e)));
+                      void closeDocument(id, group.id).catch((e) => notifyError(e));
                     }
                     if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
                       const index = group.tabs.indexOf(id);
@@ -495,7 +495,7 @@ export function EditorGroup({ group }: Readonly<{ group: Group }>) {
         >
           <Icon name="warning" />
           <span>The file changed on disk. Your edits are preserved.</span>
-          <button onClick={() => void compareDisk(doc.id).catch((e) => notify(errorMessage(e)))}>
+          <button onClick={() => void compareDisk(doc.id).catch((e) => notifyError(e))}>
             Compare
           </button>
         </div>
@@ -738,7 +738,7 @@ function SearchEditorBar({ id, query }: Readonly<{ id: string; query: Query }>) 
       matches.push(...batch.matches);
       void call("search_ack", { requestId, sequence: batch.sequence });
       if (batch.done && !batch.cancelled) {
-        void createSearchEditor(next, matches, id).catch((e) => notify(errorMessage(e)));
+        void createSearchEditor(next, matches, id).catch((e) => notifyError(e));
         if (batch.errors.length) {
           notify(batch.errors.join("\n"));
         }
@@ -756,11 +756,11 @@ function SearchEditorBar({ id, query }: Readonly<{ id: string; query: Query }>) 
         defaultValue={query.text}
         onKeyDown={(e) => {
           if (e.key === "Enter") {
-            void rerun().catch((e) => notify(errorMessage(e)));
+            void rerun().catch((e) => notifyError(e));
           }
         }}
       />
-      <button onClick={() => void rerun().catch((e) => notify(errorMessage(e)))}>
+      <button onClick={() => void rerun().catch((e) => notifyError(e))}>
         <Icon name="refresh" />
         Search Again
       </button>

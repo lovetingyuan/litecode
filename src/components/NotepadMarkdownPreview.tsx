@@ -2,9 +2,8 @@ import markdownPreviewStyles from "../components/MarkdownPreview.module.css";
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { errorMessage } from "../core/bridge";
 import { previewFontStyle } from "../editor/font";
-import { notify, useApp } from "../store/store";
+import { notifyError, useApp } from "../store/store";
 
 export function NotepadMarkdownPreview({
   title,
@@ -20,7 +19,7 @@ export function NotepadMarkdownPreview({
           title={linkTitle}
           onClick={(event) => {
             event.preventDefault();
-            void openUrl(href).catch((error) => notify(errorMessage(error)));
+            void openUrl(href).catch((error) => notifyError(error));
           }}
         >
           {children}

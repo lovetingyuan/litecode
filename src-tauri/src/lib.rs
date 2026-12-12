@@ -38,9 +38,34 @@ mod transactions;
 mod updates;
 #[cfg(windows)]
 mod window_icon;
+mod window_session;
 mod workspace;
 
 use tauri::{Emitter, Manager};
+
+fn create_main_window(
+    app: &tauri::AppHandle,
+) -> std::result::Result<(), Box<dyn std::error::Error>> {
+    let window =
+        tauri::WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?.build()?;
+    #[cfg(windows)]
+    window_icon::install(&window)?;
+    external_drop::install(&window)?;
+    let _ = window.set_focus();
+    Ok(())
+}
+
+fn create_startup_window(
+    app: &tauri::AppHandle,
+    state: &state::AppState,
+    label: &str,
+) -> std::result::Result<(), String> {
+    if label == "main" {
+        create_main_window(app).map_err(|error| error.to_string())
+    } else {
+        commands::create_editor_window(app, state, label).map_err(|error| error.message)
+    }
+}
 
 fn data_directory(
     app: &tauri::AppHandle,
@@ -142,7 +167,21 @@ pub fn run() {
             }
             #[cfg(windows)]
             let initial_request = app.state::<instance::Instance>().take_initial_request();
-            if let Some(request) = initial_request {
+            let launch_args = window_session::current_launch_args();
+            let current_version = app.package_info().version.to_string();
+            let startup_plan = {
+                let mut warnings = state.startup_warnings.lock_recover();
+                window_session::load_startup_plan(
+                    &state.data_dir,
+                    &current_version,
+                    &launch_args,
+                    initial_request.is_some(),
+                    &mut warnings,
+                )
+            };
+            if let Some(request) = initial_request
+                && !startup_plan.ignore_initial_request
+            {
                 // Explicit opens must not restore or overwrite unrelated recovery sessions.
                 if let Err(error) = launch::execute(app.handle(), request) {
                     let message = format!("Could not open requested path: {}", error.message);
@@ -152,18 +191,16 @@ pub fn run() {
                     eprintln!("litecode: {message}");
                     return Err(std::io::Error::other(message).into());
                 }
+                state.finish_startup(app.handle());
                 startup::mark("setup-completed", setup_started);
                 return Ok(());
             }
-            let window = tauri::WebviewWindowBuilder::from_config(
-                app.handle(),
-                &app.config().app.windows[0],
-            )?
-            .build()?;
-            #[cfg(windows)]
-            window_icon::install(&window)?;
-            external_drop::install(&window)?;
-            let mut labels = state.recovery_windows().unwrap_or_else(|error| {
+            let persisted_labels = if startup_plan.windows.is_empty() {
+                vec!["main".to_string()]
+            } else {
+                startup_plan.windows
+            };
+            let mut extra_labels = state.recovery_windows().unwrap_or_else(|error| {
                 logging::warning("recovery_inspection_failed", None, &error.message);
                 state.startup_warnings.lock_recover().push(format!(
                     "Could not inspect recovery sessions: {}",
@@ -185,9 +222,7 @@ pub fn run() {
                                 .or_default()
                                 .root = Some(root);
                         }
-                        if label != "main" {
-                            labels.push(label);
-                        }
+                        extra_labels.push(label);
                     }
                 }
                 Err(error) => {
@@ -202,17 +237,38 @@ pub fn run() {
                     ));
                 }
             }
-            labels.sort();
-            labels.dedup();
+            extra_labels.sort();
+            extra_labels.dedup();
+            // Create extra dirty/pending recovery windows first so the previously
+            // focused window (last in `persisted_labels`) is created and focused last.
+            let mut labels = Vec::with_capacity(extra_labels.len() + persisted_labels.len());
+            let mut seen = std::collections::HashSet::new();
+            for label in extra_labels {
+                if !persisted_labels.contains(&label) && seen.insert(label.clone()) {
+                    labels.push(label);
+                }
+            }
+            for label in persisted_labels {
+                if seen.insert(label.clone()) {
+                    labels.push(label);
+                }
+            }
+            let mut created = 0usize;
             for label in labels {
-                if let Err(error) = commands::create_editor_window(app.handle(), &state, &label) {
-                    logging::warning("window_restore_failed", Some(&label), &error.message);
+                if let Err(error) = create_startup_window(app.handle(), &state, &label) {
+                    logging::warning("window_restore_failed", Some(&label), &error);
                     state
                         .startup_warnings
                         .lock_recover()
-                        .push(format!("Could not restore {label}: {}", error.message));
+                        .push(format!("Could not restore {label}: {error}"));
+                } else {
+                    created += 1;
                 }
             }
+            if created == 0 {
+                create_main_window(app.handle())?;
+            }
+            state.finish_startup(app.handle());
             startup::mark("setup-completed", setup_started);
             Ok(())
         })
@@ -221,6 +277,11 @@ pub fn run() {
                 window
                     .state::<state::AppState>()
                     .mark_window_focused(window.label());
+            }
+            if matches!(event, tauri::WindowEvent::CloseRequested { .. }) {
+                window
+                    .state::<state::AppState>()
+                    .mark_window_closing(window.app_handle(), window.label());
             }
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 window
@@ -263,6 +324,7 @@ pub fn run() {
                     }
                 });
                 state.windows.lock_recover().remove(window.label());
+                state.window_destroyed(window.app_handle(), window.label());
                 let snapshot = state.http_previews.close_window(window.label());
                 let _ = window.emit("html-preview-changed", snapshot);
                 state.terminals.close_window(window.label());
@@ -283,6 +345,8 @@ pub fn run() {
             commands::set_workspace_trust,
             commands::pick_path,
             commands::new_window,
+            commands::exit_app,
+            commands::cancel_window_close,
             commands::open_workspace,
             commands::workspace_open_info,
             commands::workspace_git_status,

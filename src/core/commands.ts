@@ -1,8 +1,8 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { call, desktop, errorMessage } from "./bridge";
+import { call, desktop } from "./bridge";
 import { logError } from "./logging";
 import { recordWorkspaceOpen } from "./telemetry";
-import { activeDoc, useApp, setApp, notify, primarySearchId } from "../store/store";
+import { activeDoc, useApp, setApp, notify, notifyError, primarySearchId } from "../store/store";
 import {
   checkpoint,
   closeDocument,
@@ -669,14 +669,10 @@ export const commands: Command[] = [
     label: "Exit",
     menu: "File",
     run: async () => {
-      const { getAllWindows, getCurrentWindow } = await import("@tauri-apps/api/window");
-      const current = getCurrentWindow();
-      const windows = await getAllWindows();
-      // Keep this window alive until every other window has received its close request.
-      await Promise.all(
-        windows.filter((window) => window.label !== current.label).map((window) => window.close()),
-      );
-      await current.close();
+      if (!desktop) {
+        return;
+      }
+      await call("exit_app");
     },
   },
   { id: "undo", label: "Undo", key: "Ctrl+Z", menu: "Edit", run: trigger("undo") },
@@ -1010,7 +1006,7 @@ export async function execute(id: string, context?: EditorContext) {
     scheduleBackup();
   } catch (e) {
     logError("workbench_command_failed", e, { command: id });
-    notify(errorMessage(e));
+    notifyError(e);
   }
 }
 
@@ -1184,7 +1180,7 @@ function runNotepadShortcut(
       ([stateMod, runtime]) => {
         const activeId = stateMod.useNotepad.getState().activeId;
         if (activeId) {
-          void runtime.exportNotepadFile(activeId).catch((error) => notify(errorMessage(error)));
+          void runtime.exportNotepadFile(activeId).catch((error) => notifyError(error));
         }
       },
     );
@@ -1197,7 +1193,7 @@ function runNotepadShortcut(
     e.preventDefault();
     e.stopPropagation();
     void import("../notepad/runtime").then((n) =>
-      n.createNote().catch((error) => notify(errorMessage(error))),
+      n.createNote().catch((error) => notifyError(error)),
     );
   } else if (key === "Ctrl+W" || key === "Ctrl+F4") {
     e.preventDefault();
@@ -1206,7 +1202,7 @@ function runNotepadShortcut(
       ([stateMod, runtime]) => {
         const activeId = stateMod.useNotepad.getState().activeId;
         if (activeId) {
-          void runtime.closeNotepadTab(activeId).catch((error) => notify(errorMessage(error)));
+          void runtime.closeNotepadTab(activeId).catch((error) => notifyError(error));
         }
       },
     );

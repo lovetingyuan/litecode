@@ -2,8 +2,7 @@ import { useEffect } from "react";
 import { Popover } from "@base-ui/react/popover";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { initializeHtmlPreviews, stopHttpService, useHtmlPreviews } from "../core/htmlPreview";
-import { errorMessage } from "../core/bridge";
-import { notify } from "../store/store";
+import { notifyError } from "../store/store";
 import { actionButtonClass, Icon, LoadingButton } from "./ui";
 import workbenchStyles from "../styles/workbench.module.css";
 
@@ -21,7 +20,7 @@ export function HttpServiceStatus() {
           cleanup = stop;
         }
       })
-      .catch((error) => notify(`Could not load HTTP services: ${errorMessage(error)}`));
+      .catch((error) => notifyError(error, "Could not load HTTP services"));
     return () => {
       disposed = true;
       cleanup?.();
@@ -76,7 +75,7 @@ export function HttpServiceStatus() {
                   href={service.url}
                   onClick={(event) => {
                     event.preventDefault();
-                    void openUrl(service.url).catch((error) => notify(errorMessage(error)));
+                    void openUrl(service.url).catch((error) => notifyError(error));
                   }}
                 >
                   {service.url}
@@ -86,9 +85,7 @@ export function HttpServiceStatus() {
                   <button
                     className={`${actionButtonClass} compact`}
                     disabled={stopping.includes(service.id)}
-                    onClick={() =>
-                      void openUrl(service.url).catch((error) => notify(errorMessage(error)))
-                    }
+                    onClick={() => void openUrl(service.url).catch((error) => notifyError(error))}
                   >
                     Open in Browser
                   </button>
@@ -97,7 +94,7 @@ export function HttpServiceStatus() {
                     loading={stopping.includes(service.id)}
                     loadingLabel="Stopping…"
                     onClick={() =>
-                      void stopHttpService(service.id).catch((error) => notify(errorMessage(error)))
+                      void stopHttpService(service.id).catch((error) => notifyError(error))
                     }
                   >
                     Stop Server

@@ -1,7 +1,7 @@
-import { call, errorMessage } from "../core/bridge";
+import { call } from "../core/bridge";
 import { trustedCall } from "../core/workspaceTrust";
 import { ask } from "../components/dialog";
-import { useApp, setApp, notify } from "../store/store";
+import { useApp, setApp, notifyError } from "../store/store";
 import {
   basename,
   join,
@@ -363,7 +363,7 @@ export async function runGitOperation(repository: string, request: GitOperation)
     return completed;
   } catch (error) {
     if (useApp.getState().root === context.expectedRoot) {
-      notify(errorMessage(error));
+      notifyError(error);
     }
     return false;
   } finally {

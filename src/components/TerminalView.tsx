@@ -4,8 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Menu } from "@base-ui/react/menu";
 import { ContextMenu } from "@base-ui/react/context-menu";
 import { Allotment } from "allotment";
-import { useApp, notify } from "../store/store";
-import { errorMessage } from "../core/bridge";
+import { useApp, notifyError } from "../store/store";
 import { execute } from "../core/commands";
 import {
   layoutGroups,
@@ -44,7 +43,7 @@ import "@xterm/xterm/css/xterm.css";
 
 const noCommit = () => {};
 const safe = (operation: Promise<unknown>) => {
-  void operation.catch((error) => notify(errorMessage(error)));
+  void operation.catch((error) => notifyError(error));
 };
 function SettingsButton() {
   return (

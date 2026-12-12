@@ -1,7 +1,7 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { desktop, errorMessage } from "../core/bridge";
-import { notify } from "../store/store";
+import { desktop } from "../core/bridge";
+import { notifyError } from "../store/store";
 import {
   dependencySections,
   githubUrl,
@@ -24,7 +24,7 @@ export function PackageLink({
       className="inline-flex items-center gap-1 text-link hover:underline"
       onClick={(event) => {
         event.preventDefault();
-        void openUrl(href).catch((error) => notify(errorMessage(error)));
+        void openUrl(href).catch((error) => notifyError(error));
       }}
     >
       {children}
@@ -50,7 +50,7 @@ export function PackageNameCopyButton({ name }: Readonly<{ name: string }>) {
       setCopiedName(name);
       timerRef.current = setTimeout(() => setCopiedName(null), 1500);
     } catch (error) {
-      notify(`Could not copy package name: ${errorMessage(error)}`);
+      notifyError(error, "Could not copy package name");
     }
   }
 

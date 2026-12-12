@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { call, desktop, errorMessage } from "../core/bridge";
-import { useApp, notify } from "../store/store";
+import { useApp, notify, notifyError } from "../store/store";
 import { openPath, pathTitle } from "../editor/documents";
 import { openFolder } from "../core/commands";
 import {
@@ -240,7 +240,7 @@ export function useExternalDrop(ready: boolean) {
         }
       } catch (error) {
         if (!controller.signal.aborted) {
-          notify(errorMessage(error));
+          notifyError(error);
         }
       } finally {
         clearTimeout(timeout);
@@ -277,7 +277,7 @@ export function useExternalDrop(ready: boolean) {
         window.addEventListener("dragleave", onLeave, true);
         window.addEventListener("dragend", clear, true);
       })
-      .catch((e) => notify(errorMessage(e)));
+      .catch((e) => notifyError(e));
     return () => {
       disposed = true;
       active?.abort();

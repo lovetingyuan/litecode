@@ -372,7 +372,8 @@ fn scan_single_line_chunk(
                 break;
             }
             let line_start = memrchr(b'\n', &bytes[pos..at]).map_or(pos, |i| pos + i + 1);
-            let line_end = memchr(b'\n', &bytes[line_start..]).map_or(bytes.len(), |i| line_start + i);
+            let line_end =
+                memchr(b'\n', &bytes[line_start..]).map_or(bytes.len(), |i| line_start + i);
             line_num += memchr_iter(b'\n', &bytes[pos..line_start]).count();
             collect_line_matches(
                 matcher,
@@ -401,7 +402,15 @@ fn scan_single_line_chunk(
         if out.len() >= limit {
             break;
         }
-        collect_line_matches(matcher, &text[pos..end], line_num, display, mirror, limit, out)?;
+        collect_line_matches(
+            matcher,
+            &text[pos..end],
+            line_num,
+            display,
+            mirror,
+            limit,
+            out,
+        )?;
         line_num += 1;
         pos = end + 1;
     }
@@ -439,9 +448,7 @@ fn collect_line_matches(
         let end_col = col_cursor;
         byte_cursor = end;
 
-        let line_preview = preview
-            .get_or_insert_with(|| build_preview(line))
-            .clone();
+        let line_preview = preview.get_or_insert_with(|| build_preview(line)).clone();
         out.push(SearchMatch {
             path: display.into(),
             document_id: mirror.map(|m| m.id.clone()),
@@ -509,7 +516,8 @@ fn scan_whole_text(
                 boundary -= 1;
             }
             let line_start = memrchr(b'\n', &bytes[..boundary]).map_or(0, |i| i + 1);
-            let line_end = memchr(b'\n', &bytes[line_start..]).map_or(bytes.len(), |i| line_start + i);
+            let line_end =
+                memchr(b'\n', &bytes[line_start..]).map_or(bytes.len(), |i| line_start + i);
             preview = build_preview(&text[line_start..line_end]);
             preview_line = Some(start_line);
         }

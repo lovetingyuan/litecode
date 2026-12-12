@@ -1,8 +1,8 @@
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { call, desktop, errorMessage } from "../core/bridge";
+import { call, desktop } from "../core/bridge";
 import { loadSyntax, monaco } from "../editor/monaco";
-import { notify, setApp, useApp } from "../store/store";
+import { notify, notifyError, setApp, useApp } from "../store/store";
 import type {
   NoteMeta,
   NotepadCreateResponse,
@@ -15,12 +15,7 @@ import type {
   NotepadSnapshot,
   NotepadSort,
 } from "../types/notepad";
-import {
-  DEFAULT_NOTEPAD_EOL,
-  detectNoteEol,
-  eolSequenceFromModel,
-  toEolCharacters,
-} from "./eol";
+import { DEFAULT_NOTEPAD_EOL, detectNoteEol, eolSequenceFromModel, toEolCharacters } from "./eol";
 import {
   DEFAULT_NOTEPAD_FORMAT,
   computeTextStats,
@@ -138,9 +133,7 @@ function noteUri(id: string) {
 }
 
 function toMonacoEolSequence(eol: NotepadEol): monaco.editor.EndOfLineSequence {
-  return eol === "CRLF"
-    ? monaco.editor.EndOfLineSequence.CRLF
-    : monaco.editor.EndOfLineSequence.LF;
+  return eol === "CRLF" ? monaco.editor.EndOfLineSequence.CRLF : monaco.editor.EndOfLineSequence.LF;
 }
 
 function resolveNoteEol(id: string | null, text = ""): NotepadEol {
@@ -367,7 +360,7 @@ async function persistNoteContent(id: string, content: string) {
       }
     })
     .catch((error) => {
-      notify(`Could not save note: ${errorMessage(error)}`);
+      notifyError(error, "Could not save note");
     })
     .finally(() => {
       if (inFlightSaves.get(id) === task) {
@@ -425,7 +418,7 @@ function installGlobalSync() {
     windowLabel = getCurrentWindow().label;
     void listen<NotepadEvent>("notepad-changed", ({ payload }) => {
       handleRemoteEvent(payload);
-    }).catch((error) => notify(errorMessage(error)));
+    }).catch((error) => notifyError(error));
   } else {
     window.addEventListener("storage", (event) => {
       if (event.key !== BROWSER_STORAGE_KEY) {
@@ -558,7 +551,7 @@ export function showNotepad(toggle = false) {
     return;
   }
   setApp({ view: "notepad" });
-  void ensureNotepadLoaded(true).catch((error) => notify(errorMessage(error)));
+  void ensureNotepadLoaded(true).catch((error) => notifyError(error));
   requestAnimationFrame(() => focusNotepadEditor());
 }
 
@@ -870,7 +863,7 @@ export async function reorderNotepadNotes(
         useNotepad.setState((s) => reconcileSnapshot(s, snapshot));
       }
     } catch (error) {
-      notify(`Could not reorder notes: ${errorMessage(error)}`);
+      notifyError(error, "Could not reorder notes");
       if (seq === orderMutationSeq) {
         void ensureNotepadLoaded(true).catch(() => {});
       }
@@ -917,7 +910,7 @@ export async function setNotepadSort(sort: NotepadSort) {
         useNotepad.setState((s) => reconcileSnapshot(s, snapshot));
       }
     } catch (error) {
-      notify(`Could not update sort order: ${errorMessage(error)}`);
+      notifyError(error, "Could not update sort order");
       if (seq === orderMutationSeq) {
         void ensureNotepadLoaded(true).catch(() => {});
       }

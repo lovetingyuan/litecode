@@ -1,7 +1,14 @@
 import type { ReplacementRange, ReplacementPlan, ReplacementEdit } from "../types/replacements";
 import { call, errorMessage } from "../core/bridge";
 import { ask } from "../components/dialog";
-import { useApp, setApp, notify, searchSession, primarySearchId } from "../store/store";
+import {
+  useApp,
+  setApp,
+  notify,
+  notifyError,
+  searchSession,
+  primarySearchId,
+} from "../store/store";
 import {
   checkpoint,
   models,
@@ -188,7 +195,7 @@ export function replaceMatches(
         return null;
       }
       const errors = [errorMessage(error)];
-      notify(errors.join("\n"));
+      notifyError(error);
       return errors;
     } finally {
       // Release even if registration's response was lost or cancellation arrived
@@ -523,7 +530,7 @@ export function undoReplacement(redo = false) {
       } catch {
         /* Preserve unknown outcomes. */
       }
-      notify(errorMessage(error));
+      notifyError(error);
     }
   });
 }
@@ -562,7 +569,7 @@ export function retryReplacement() {
       }
       notify("Workspace replacement completed.");
     } catch (error) {
-      notify(errorMessage(error));
+      notifyError(error);
     }
   });
 }

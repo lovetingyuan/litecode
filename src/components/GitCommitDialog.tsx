@@ -6,7 +6,7 @@ import { Dialog } from "@base-ui/react/dialog";
 import { call, errorMessage } from "../core/bridge";
 import { groupChanges } from "../git/changes";
 import { gitContext, runGitOperation, selectedRepository } from "../git/git";
-import { notify, setApp, useApp } from "../store/store";
+import { notifyError, setApp, useApp } from "../store/store";
 import type { GitCommitDetails, GitInfo, GitRepository } from "../types/types";
 
 export function GitCommitDialog({
@@ -87,7 +87,7 @@ export function GitCommitDialog({
         setOpen(false);
       }
     } catch (error) {
-      notify(errorMessage(error));
+      notifyError(error);
     } finally {
       working.current = false;
       setSubmitting(false);

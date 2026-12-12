@@ -6,11 +6,10 @@ import { Menu } from "@base-ui/react/menu";
 import { Popover } from "@base-ui/react/popover";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
-import { openUrl } from "@tauri-apps/plugin-opener";
 import { bootstrap, call, desktop, errorMessage } from "../core/bridge";
 import { logError } from "../core/logging";
 import { initializeEditor, monaco } from "../editor/monaco";
-import { useApp, setApp, notify, patchSearch, primarySearchId } from "../store/store";
+import { useApp, setApp, notify, notifyError, patchSearch, primarySearchId } from "../store/store";
 import {
   closeWindowWithRecovery,
   restoreDocument,
@@ -35,6 +34,7 @@ import { WelcomePage } from "./WelcomePage";
 import { QuickOpen } from "./QuickOpen";
 import { ManageMenu } from "./ManageMenu";
 import { DialogHost } from "./dialog";
+import { NotificationToast } from "./NotificationToast";
 import { UpdateButton, UpdateDialog } from "./UpdateDialog";
 import { initializeUpdates, updateLocked, useUpdates } from "../core/updates";
 import { DiffViewer } from "./DiffViewer";
@@ -134,7 +134,7 @@ async function applyLaunchOpen(batch: LaunchOpen) {
     try {
       await openFolder(false, batch.folder, batch.reuseExisting);
     } catch (error) {
-      notify(`Could not open ${batch.folder}: ${errorMessage(error)}`);
+      notifyError(error, `Could not open ${batch.folder}`);
     }
   }
   for (const file of batch.files) {
@@ -144,7 +144,7 @@ async function applyLaunchOpen(batch: LaunchOpen) {
         ...(file.line ? { line: file.line, column: file.column ?? 1 } : {}),
       });
     } catch (error) {
-      notify(`Could not open ${file.path}: ${errorMessage(error)}`);
+      notifyError(error, `Could not open ${file.path}`);
     }
   }
 }
@@ -232,7 +232,7 @@ function start() {
     }
     await launchQueue;
     if (desktop) {
-      void recoverInterruptedReplacements().catch((error) => notify(errorMessage(error)));
+      void recoverInterruptedReplacements().catch((error) => notifyError(error));
     }
   })();
   return startup;
@@ -240,11 +240,11 @@ function start() {
 
 function handleWindowFocus(focused: boolean) {
   if (focused) {
-    void refreshDocuments().catch((e) => notify(errorMessage(e)));
+    void refreshDocuments().catch((e) => notifyError(e));
     if (useApp.getState().view === "notepad") {
       void import("../notepad/runtime")
         .then((n) => n.ensureNotepadLoaded(true))
-        .catch((e) => notify(errorMessage(e)));
+        .catch((e) => notifyError(e));
     }
     return;
   }
@@ -335,7 +335,7 @@ export default function App() {
           .then((config) =>
             setApp({ settings: config.settings, keybindings: config.keybindings ?? [] }),
           )
-          .catch((e) => notify(errorMessage(e)));
+          .catch((e) => notifyError(e));
       });
       if (disposed) {
         onConfig();
@@ -351,7 +351,7 @@ export default function App() {
               setMaximized(value);
             }
           })
-          .catch((e) => notify(errorMessage(e)));
+          .catch((e) => notifyError(e));
       };
       const onResize = await win.onResized(syncMaximized);
       if (disposed) {
@@ -376,7 +376,8 @@ export default function App() {
           await import("../notepad/runtime").then((n) => n.flushNotepadSaves());
           await closeWindowWithRecovery(() => win.destroy());
         } catch (e) {
-          notify(`Could not save recovery data. Window remains open: ${errorMessage(e)}`);
+          void call("cancel_window_close").catch(() => {});
+          notifyError(e, "Could not save recovery data. Window remains open");
         }
       });
       if (disposed) {
@@ -384,7 +385,7 @@ export default function App() {
       } else {
         cleanups.push(onClose);
       }
-    })().catch((e) => notify(errorMessage(e)));
+    })().catch((e) => notifyError(e));
     return () => {
       disposed = true;
       cleanups.forEach((fn) => fn());
@@ -410,7 +411,7 @@ export default function App() {
       void win.minimize();
     }
     if (action === "maximize") {
-      void win.toggleMaximize().catch((e) => notify(errorMessage(e)));
+      void win.toggleMaximize().catch((e) => notifyError(e));
     }
     if (action === "close") {
       void win.close();
@@ -466,7 +467,7 @@ export default function App() {
                       }
                       onClick={() =>
                         void call("open_directory", { path: root }).catch((error) =>
-                          notify(errorMessage(error)),
+                          notifyError(error),
                         )
                       }
                     />
@@ -488,7 +489,7 @@ export default function App() {
                           copyFeedbackTimer.current = setTimeout(() => {
                             setCopiedProjectPath(null);
                           }, 1500);
-                        })().catch((error) => notify(errorMessage(error)));
+                        })().catch((error) => notifyError(error));
                       }}
                     />
                   </Popover.Popup>
@@ -566,7 +567,11 @@ export default function App() {
           </span>
           <button
             title="Notifications"
-            onClick={() => notify(s.notice ?? "No new notifications.")}
+            onClick={() => {
+              if (!s.notice) {
+                notify("No new notifications.");
+              }
+            }}
             aria-label="Notifications"
           >
             <Icon name="bell" />
@@ -729,9 +734,7 @@ export default function App() {
                     className={`sidebar-view ${workbenchStyles["sidebar-view"]}`}
                     hidden={s.sidebar !== "explorer"}
                   >
-                    <Explorer
-                      openFolder={() => void openFolder().catch((e) => notify(errorMessage(e)))}
-                    />
+                    <Explorer openFolder={() => void openFolder().catch((e) => notifyError(e))} />
                   </div>
                   <div
                     className={`sidebar-view ${workbenchStyles["sidebar-view"]}`}
@@ -845,52 +848,21 @@ export default function App() {
         )}
         {renderStatusBar()}
         {s.notice && (
-          <div
-            className={`notification fixed right-[18px] bottom-[38px] w-105 max-w-[calc(100vw_-_36px)] bg-widget border border-strong rounded-[5px] z-[100] flex items-start p-3 gap-[9px] ${workbenchStyles["notification"]}`}
-            role="status"
-          >
-            <Icon name="info" />
-            <p className="select-text">
-              {s.notice}
-              {s.noticeOpenFolder && (
-                <button
-                  type="button"
-                  className="icon-button ml-1 inline-flex size-5 items-center justify-center align-middle"
-                  onClick={s.noticeOpenFolder}
-                  aria-label="Open in System File Manager"
-                  title="Open in System File Manager"
-                >
-                  {/* Override the shared 16px icon size for the inline action. */}
-                  <Icon name="link-external" className="text-[12px]!" />
-                </button>
-              )}
-              {s.noticeLink &&
-                [
-                  { label: "Homepage", url: "https://litecode.tingyuan.nz" },
-                  { label: "GitHub", url: s.noticeLink },
-                ].map(({ label, url }) => (
-                  <span key={label}>
-                    {`\n${label}: `}
-                    <a
-                      href={url}
-                      onClick={(event) => {
-                        event.preventDefault();
-                        void openUrl(event.currentTarget.href).catch((error) =>
-                          notify(errorMessage(error)),
-                        );
-                      }}
-                    >
-                      {url}
-                    </a>
-                  </span>
-                ))}
-            </p>
-            <IconButton
-              icon="close"
-              label="Dismiss Notification"
-              onClick={() => setApp({ notice: null, noticeOpenFolder: null })}
-            />
-          </div>
+          <NotificationToast
+            key={s.noticeId}
+            notice={s.notice}
+            details={s.noticeDetails}
+            link={s.noticeLink}
+            openFolder={s.noticeOpenFolder}
+            onDismiss={() =>
+              setApp({
+                notice: null,
+                noticeDetails: null,
+                noticeLink: null,
+                noticeOpenFolder: null,
+              })
+            }
+          />
         )}
         {s.ready && (
           <>

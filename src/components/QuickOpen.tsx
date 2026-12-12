@@ -10,7 +10,7 @@ import {
   type ReactNode,
 } from "react";
 import { Dialog } from "@base-ui/react/dialog";
-import { useApp, setApp, notify, searchSession } from "../store/store";
+import { useApp, setApp, notify, notifyError, searchSession } from "../store/store";
 import { commands, execute, openFolder } from "../core/commands";
 import {
   basename,
@@ -25,7 +25,7 @@ import {
 import { parseLocation } from "../utils/fuzzy";
 import { useQuickFiles } from "../hooks/useQuickFiles";
 import { quickFileSettingsKey } from "../utils/quickFileFilters";
-import { call, channel, errorMessage } from "../core/bridge";
+import { call, channel } from "../core/bridge";
 import { runSearch, openMatch } from "../search/search";
 import { FileIcon, Icon } from "./ui";
 import { symbols, type SymbolItem } from "../editor/languages";
@@ -195,7 +195,7 @@ export function QuickOpen() {
       })
       .catch((e) => {
         if (!cancelled) {
-          notify(errorMessage(e));
+          notifyError(e);
         }
       });
     return () => {
@@ -238,7 +238,7 @@ export function QuickOpen() {
         })
         .catch((e) => {
           if (!cancelled) {
-            notify(errorMessage(e));
+            notifyError(e);
           }
         });
     }, 200);
@@ -430,7 +430,7 @@ export function QuickOpen() {
       try {
         await item.run(side, background);
       } catch (e) {
-        notify(errorMessage(e));
+        notifyError(e);
       }
     },
     [items, help, close],

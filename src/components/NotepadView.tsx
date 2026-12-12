@@ -4,8 +4,7 @@ import { Allotment, LayoutPriority } from "allotment";
 import { PaneLayout } from "./EditorGrid";
 import { NotepadSidebar } from "./NotepadSidebar";
 import { NotepadEditor } from "./NotepadEditor";
-import { useApp, notify } from "../store/store";
-import { errorMessage } from "../core/bridge";
+import { useApp, notifyError } from "../store/store";
 import { ensureNotepadLoaded, flushNotepadSaves } from "../notepad/runtime";
 import { useNotepad } from "../notepad/state";
 
@@ -20,7 +19,7 @@ export default function NotepadView() {
   const [width, setWidth] = useState(() => window.innerWidth - 48);
 
   useEffect(() => {
-    void ensureNotepadLoaded().catch((error) => notify(errorMessage(error)));
+    void ensureNotepadLoaded().catch((error) => notifyError(error));
     return () => {
       if (useApp.getState().view !== "notepad") {
         useNotepad.setState({ renamingId: null });

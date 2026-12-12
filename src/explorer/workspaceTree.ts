@@ -271,7 +271,7 @@ export function attachWorkspaceTree(model: FileTree, changed: () => void) {
     for (const [path, entry] of cache.directories) {
       if (entry.error && errors.get(path) !== entry.error) {
         errors.set(path, entry.error);
-        notify(entry.error);
+        notify(entry.error, entry.errorDetails ? { details: entry.errorDetails } : null);
       }
       if (!entry.error) {
         errors.delete(path);

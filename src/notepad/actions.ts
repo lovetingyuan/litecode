@@ -1,13 +1,13 @@
-import { desktop, errorMessage } from "../core/bridge";
+import { desktop } from "../core/bridge";
 import { ask } from "../components/dialog";
-import { notify } from "../store/store";
+import { notify, notifyError } from "../store/store";
 import type { NoteMeta } from "../types/notepad";
 import { displayNoteName } from "./formats";
 import { deleteNote, ensureNoteContentLoaded } from "./runtime";
 import { useNotepad } from "./state";
 
 export function runNotepadAction(operation: Promise<unknown>) {
-  void operation.catch((error) => notify(errorMessage(error)));
+  void operation.catch((error) => notifyError(error));
 }
 
 export async function confirmDeleteNote(note: NoteMeta) {

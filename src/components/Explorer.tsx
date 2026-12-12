@@ -23,8 +23,8 @@ import {
 } from "@pierre/trees";
 import { Menu } from "@base-ui/react/menu";
 import sidebarScrollbarCSS from "../styles/sidebar-scrollbar.css?raw";
-import { useApp, setApp, notify } from "../store/store";
-import { call, errorMessage, desktop } from "../core/bridge";
+import { useApp, setApp, notify, notifyError } from "../store/store";
+import { call, desktop } from "../core/bridge";
 import {
   basename,
   join,
@@ -428,9 +428,7 @@ export function Explorer({ openFolder }: Readonly<{ openFolder: () => void }>) {
               }
             }
             if (result.kind === "newFile") {
-              await openPath(result.path, { pinned: true }).catch((error) =>
-                notify(errorMessage(error)),
-              );
+              await openPath(result.path, { pinned: true }).catch((error) => notifyError(error));
             }
             if (creation.current === request) {
               creation.current = null;
@@ -446,7 +444,7 @@ export function Explorer({ openFolder }: Readonly<{ openFolder: () => void }>) {
     } catch (error) {
       if (valid()) {
         creation.current = null;
-        notify(errorMessage(error));
+        notifyError(error);
       }
     }
   }
@@ -537,7 +535,7 @@ export function Explorer({ openFolder }: Readonly<{ openFolder: () => void }>) {
         }
       } catch (error) {
         if (!abort.signal.aborted) {
-          notify(errorMessage(error));
+          notifyError(error);
         }
       } finally {
         const executed = moveExecuting.current;
@@ -667,7 +665,7 @@ export function Explorer({ openFolder }: Readonly<{ openFolder: () => void }>) {
               }
             } catch (error) {
               if (!signal.aborted) {
-                notify(errorMessage(error));
+                notifyError(error);
               }
             } finally {
               moveExecuting.current = false;
@@ -822,7 +820,7 @@ export function Explorer({ openFolder }: Readonly<{ openFolder: () => void }>) {
     } catch (e) {
       moveError = e;
       if (!abort.signal.aborted) {
-        notify(errorMessage(e));
+        notifyError(e);
       }
     } finally {
       releaseDocuments?.(moveError);
@@ -876,7 +874,7 @@ export function Explorer({ openFolder }: Readonly<{ openFolder: () => void }>) {
         target
           ? () => {
               void call("open_directory", { path: target, workspaceLink }).catch((error) =>
-                notify(errorMessage(error)),
+                notifyError(error),
               );
             }
           : null,
@@ -884,7 +882,7 @@ export function Explorer({ openFolder }: Readonly<{ openFolder: () => void }>) {
       return true;
     }
     void openPath(join(rootRef.current, path), { pinned, preserveFocus: !pinned }).catch((e) =>
-      notify(errorMessage(e)),
+      notifyError(e),
     );
     return true;
   }
@@ -1215,7 +1213,7 @@ export function Explorer({ openFolder }: Readonly<{ openFolder: () => void }>) {
       }
       await refreshTree(changedPaths);
     } catch (e) {
-      notify(errorMessage(e));
+      notifyError(e);
       await refreshTree(changedPaths.length ? changedPaths : undefined);
     }
   }

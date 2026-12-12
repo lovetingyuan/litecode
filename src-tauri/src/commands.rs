@@ -287,6 +287,30 @@ pub async fn new_window(window: WebviewWindow, state: State<'_, AppState>) -> Re
     create_empty_window(window.app_handle(), &state, None)
 }
 
+#[tauri::command]
+pub async fn exit_app(window: WebviewWindow, state: State<'_, AppState>) -> Result<()> {
+    let app = window.app_handle().clone();
+    app.state::<crate::updates::Updates>()
+        .ensure_interactive()?;
+    state.begin_exit_snapshot(&app)?;
+    let current = window.label().to_string();
+    let windows = app.webview_windows();
+    for (label, other) in &windows {
+        if label != &current {
+            let _ = other.close();
+        }
+    }
+    if let Some(current_window) = windows.get(&current) {
+        let _ = current_window.close();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn cancel_window_close(window: WebviewWindow, state: State<'_, AppState>) {
+    state.cancel_window_close(window.app_handle(), window.label());
+}
+
 pub(crate) fn create_empty_window(
     app: &tauri::AppHandle,
     state: &AppState,
@@ -345,6 +369,7 @@ pub(crate) fn create_editor_window(
         .decorations(false)
         .disable_drag_drop_handler()
         .general_autofill_enabled(false)
+        .background_color(tauri::window::Color(0x1f, 0x1f, 0x1f, 0xff))
         .build()
         .map_err(|e| AppError::new("window", e.to_string()))?;
         #[cfg(windows)]
@@ -362,6 +387,9 @@ pub(crate) fn create_editor_window(
     })();
     if result.is_err() {
         state.windows.lock_recover().remove(label);
+    } else if state.startup_complete.load(Ordering::Acquire) {
+        state.exiting.store(false, Ordering::Release);
+        state.persist_open_windows(app, None);
     }
     result
 }

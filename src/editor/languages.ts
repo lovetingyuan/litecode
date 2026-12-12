@@ -22,7 +22,8 @@ import {
 import { createModelReference } from "@codingame/monaco-vscode-api/monaco";
 import { call, desktop, errorMessage } from "../core/bridge";
 import { logError } from "../core/logging";
-import { useApp, setApp, notify } from "../store/store";
+import { errorDetails, formatErrorNotice } from "../core/errorMessage";
+import { useApp, setApp, notify, notifyError } from "../store/store";
 import { monaco } from "./monaco";
 import { models, openPath, normalize, visiblePath, checkpoint } from "./documents";
 import type { DiskDocument } from "../types/types";
@@ -183,7 +184,7 @@ export function initializeLanguages() {
         await openPath(resource.fsPath, { pinned: true, line, column });
         return true;
       } catch (e) {
-        notify(errorMessage(e));
+        notifyError(e);
         return false;
       }
     },
@@ -201,7 +202,7 @@ export function initializeLanguages() {
           }
           return [{ range: m.getFullModelRange(), text, eol: formattedEndOfLine(text) }];
         } catch (e) {
-          notify(errorMessage(e));
+          notifyError(e);
           return [];
         }
       },
@@ -261,7 +262,7 @@ async function registerLanguageModel(
     }
     references.set(id, reference);
   } catch (e) {
-    notify(`Language document registration: ${errorMessage(e)}`);
+    notifyError(e, "Language document registration");
     return false;
   }
   return true;
@@ -339,7 +340,8 @@ function reportLanguageStartFailure(serverId: string, error: unknown, clientCrea
   logError("language_initialization_failed", error, { command: serverId, omitDetails: !timedOut });
   failures.add(serverId);
   const fallback = `Could not start the ${serverId} language service.`;
-  const message = clientCreated && !timedOut ? fallback : errorMessage(error, fallback);
+  const formatted = formatErrorNotice(error, { fallback });
+  const message = clientCreated && !timedOut ? fallback : formatted.message;
   failureDetails.set(serverId, message);
   if (
     typeof error === "object" &&
@@ -349,7 +351,8 @@ function reportLanguageStartFailure(serverId: string, error: unknown, clientCrea
   ) {
     setApp({ languageStatus: "Restricted Mode" });
   } else {
-    notify(message);
+    const details = formatted.details ?? errorDetails(error);
+    notify(message, details ? { details } : undefined);
   }
 }
 

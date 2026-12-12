@@ -432,11 +432,17 @@ pub async fn install_update(app: AppHandle, state: State<'_, Updates>) -> Result
             s.downloaded = bytes.len() as u64;
         });
         state.prepare(&app).await?;
+        let app_state = app.state::<crate::state::AppState>();
+        let current_version = app.package_info().version.to_string();
+        app_state.prepare_update_restart(&app, &current_version, &update.version)?;
         state.publish(&app, |s| {
             s.phase = Phase::Installing;
         });
         // Windows updater launches NSIS, cleans up the app, and exits the process.
-        update.install(bytes).map_err(update_error)?;
+        if let Err(error) = update.install(bytes) {
+            app_state.cancel_update_restart(&app);
+            return Err(update_error(error));
+        }
         #[cfg(not(windows))]
         app.restart();
         Ok(())
