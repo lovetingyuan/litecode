@@ -215,7 +215,7 @@
     "editor.formatOnSave": {
       "type": "boolean",
       "default": false,
-      "description": "Format documents on save. Supported non-Rust files use project Prettier or bundled Prettier and require Node.js. Prettier configuration overrides EditorConfig. Rust requires rustfmt."
+      "description": "Format documents on save. Supported non-Rust files (including Vue) use project Prettier or bundled Prettier and require Node.js. Project Prettier configuration takes precedence over EditorConfig and prettier.* settings. Rust requires rustfmt."
     },
     "files.autoSave": {
       "enum": ["off", "afterDelay", "onFocusChange", "onWindowChange"],
@@ -575,6 +575,95 @@
       "type": "boolean",
       "default": true,
       "description": "Ignore changes to leading and trailing whitespace when comparing files."
+    },
+    "prettier.useEditorConfig": {
+      "type": "boolean",
+      "default": true,
+      "description": "Read .editorconfig when formatting with Prettier."
+    },
+    "prettier.printWidth": {
+      "type": ["integer", "null"],
+      "minimum": 1,
+      "maximum": 10000,
+      "default": null,
+      "description": "Maximum line length for Prettier when the project has no Prettier configuration file. null inherits from .editorconfig or Prettier's default (80)."
+    },
+    "prettier.tabWidth": {
+      "type": ["integer", "null"],
+      "minimum": 1,
+      "maximum": 16,
+      "default": null,
+      "description": "Spaces per indentation level for Prettier when the project has no Prettier configuration file. null inherits from .editorconfig or Prettier's default (2)."
+    },
+    "prettier.useTabs": {
+      "type": ["boolean", "null"],
+      "default": null,
+      "description": "Indent with tabs instead of spaces for Prettier when the project has no Prettier configuration file. null inherits from .editorconfig or Prettier's default (false)."
+    },
+    "prettier.endOfLine": {
+      "enum": [null, "lf", "crlf", "cr", "auto"],
+      "default": null,
+      "description": "Line ending style for Prettier when the project has no Prettier configuration file. null inherits from .editorconfig or Prettier's default (lf)."
+    },
+    "prettier.semi": {
+      "type": "boolean",
+      "default": true,
+      "description": "Print semicolons at the ends of statements when the project has no Prettier configuration file."
+    },
+    "prettier.singleQuote": {
+      "type": "boolean",
+      "default": false,
+      "description": "Use single quotes instead of double quotes when the project has no Prettier configuration file."
+    },
+    "prettier.jsxSingleQuote": {
+      "type": "boolean",
+      "default": false,
+      "description": "Use single quotes instead of double quotes in JSX when the project has no Prettier configuration file."
+    },
+    "prettier.quoteProps": {
+      "enum": ["as-needed", "consistent", "preserve"],
+      "default": "as-needed",
+      "description": "When to quote object properties when the project has no Prettier configuration file."
+    },
+    "prettier.trailingComma": {
+      "enum": ["all", "es5", "none"],
+      "default": "all",
+      "description": "Print trailing commas in multi-line comma-separated syntax when the project has no Prettier configuration file."
+    },
+    "prettier.bracketSpacing": {
+      "type": "boolean",
+      "default": true,
+      "description": "Print spaces between brackets in object literals when the project has no Prettier configuration file."
+    },
+    "prettier.bracketSameLine": {
+      "type": "boolean",
+      "default": false,
+      "description": "Put the closing > of a multi-line HTML, JSX, or Vue tag at the end of the last line when the project has no Prettier configuration file."
+    },
+    "prettier.arrowParens": {
+      "enum": ["always", "avoid"],
+      "default": "always",
+      "description": "Include parentheses around a sole arrow function parameter when the project has no Prettier configuration file."
+    },
+    "prettier.proseWrap": {
+      "enum": ["always", "never", "preserve"],
+      "default": "preserve",
+      "description": "How to wrap Markdown prose when the project has no Prettier configuration file."
+    },
+    "prettier.htmlWhitespaceSensitivity": {
+      "enum": ["css", "strict", "ignore"],
+      "default": "css",
+      "description": "Whitespace sensitivity for HTML and Vue templates when the project has no Prettier configuration file."
+    },
+    "prettier.vueIndentScriptAndStyle": {
+      "type": "boolean",
+      "default": false,
+      "description": "Indent code inside <script> and <style> tags in Vue files when the project has no Prettier configuration file."
+    },
+    "prettier.singleAttributePerLine": {
+      "type": "boolean",
+      "default": false,
+      "description": "Enforce a single attribute per line in HTML, Vue, and JSX when the project has no Prettier configuration file."
     }
   }
 }

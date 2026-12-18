@@ -1,4 +1,5 @@
 import { invoke, isTauri, Channel, convertFileSrc } from "@tauri-apps/api/core";
+import type { CallOptions } from "../types/logging";
 import type { Bootstrap, SearchBatch } from "../types/types";
 import { logCommandError } from "./logging";
 import { errorMessage } from "./errorMessage";
@@ -7,7 +8,11 @@ export { errorMessage };
 
 export const desktop = isTauri();
 export const mediaSource = (path: string) => convertFileSrc(path, "media");
-export async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+export async function call<T>(
+  command: string,
+  args?: Record<string, unknown>,
+  options?: CallOptions,
+): Promise<T> {
   if (!desktop) {
     throw {
       code: "desktop",
@@ -17,7 +22,12 @@ export async function call<T>(command: string, args?: Record<string, unknown>): 
   try {
     return await invoke<T>(command, args);
   } catch (error) {
-    logCommandError(command, error, typeof args?.path === "string" ? args.path : undefined);
+    logCommandError(
+      command,
+      error,
+      typeof args?.path === "string" ? args.path : undefined,
+      options?.expectedCodes,
+    );
     throw error;
   }
 }

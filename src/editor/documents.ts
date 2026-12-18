@@ -597,7 +597,11 @@ async function readOpeningDocument(path: string, options: OpenPathOptions, curre
   let disk: DiskDocument | undefined;
   try {
     if (kind === "text" || kind === "svg") {
-      disk = await call<DiskDocument>("read_document", { path, force: options.force ?? false });
+      disk = await call<DiskDocument>(
+        "read_document",
+        { path, force: options.force ?? false },
+        { expectedCodes: ["largeFile", "binary", "encoding"] },
+      );
     }
   } catch (e) {
     if (!current()) {
@@ -1821,7 +1825,11 @@ async function refreshPreviewDocument(
 ) {
   if (info.kind === "text" || info.kind === "svg") {
     try {
-      const disk = await call<DiskDocument>("read_document", { path: doc.path, force: true });
+      const disk = await call<DiskDocument>(
+        "read_document",
+        { path: doc.path, force: true },
+        { expectedCodes: ["notFound", "binary", "encoding"] },
+      );
       if (!isCurrent()) {
         return;
       }
@@ -1881,11 +1889,15 @@ async function refreshTextDocument(
     });
     return;
   }
-  const disk = await call<DiskDocument>("read_document", {
-    path: doc.path,
-    force: true,
-    encoding: doc.encoding,
-  });
+  const disk = await call<DiskDocument>(
+    "read_document",
+    {
+      path: doc.path,
+      force: true,
+      encoding: doc.encoding,
+    },
+    { expectedCodes: ["notFound", "binary", "encoding"] },
+  );
   const latest = useApp.getState().docs[doc.id];
   if (!latest || !isCurrent()) {
     return;
@@ -1968,7 +1980,11 @@ async function refreshDocument(id: string, affected: string[] | undefined) {
     !!doc.path &&
     !isMoving(doc.path);
   try {
-    const info = await call<FileInfo>("inspect_file", { path: doc.path });
+    const info = await call<FileInfo>(
+      "inspect_file",
+      { path: doc.path },
+      { expectedCodes: ["notFound"] },
+    );
     const current = useApp.getState().docs[doc.id];
     if (!current || !isCurrent()) {
       return;

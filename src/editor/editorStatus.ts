@@ -1,5 +1,6 @@
 import { activeDoc, setApp } from "../store/store";
 import { models, patchDoc, scheduleBackup } from "./documents";
+import { ensureLanguage } from "./languages";
 import { monaco, loadSyntax } from "./monaco";
 import type { QuickPick } from "../types/types";
 
@@ -107,6 +108,9 @@ export function changeLanguage() {
         }
         monaco.editor.setModelLanguage(model, language.id);
         patchDoc(doc.id, { language: language.id });
+        if (!doc.large) {
+          void ensureLanguage(doc.id, language.id);
+        }
         scheduleBackup();
       },
     }))

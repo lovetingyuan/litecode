@@ -286,7 +286,11 @@ pub async fn lsp_send(
                     "Language services require a local workspace file",
                 )
             })?;
-        state.require_language_path(window.label(), &path)?;
+        if message["method"].as_str() == Some("textDocument/didClose") {
+            state.require_language_path_allow_missing(window.label(), &path)?;
+        } else {
+            state.require_language_path(window.label(), &path)?;
+        }
     }
     let key = format!("{}/{}", window.label(), server_id);
     let sender = state

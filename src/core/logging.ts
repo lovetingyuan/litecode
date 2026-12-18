@@ -50,10 +50,24 @@ export function normalizeLogError(error: unknown): NormalizedLogError {
   };
 }
 
+function isMonacoCancellation(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "name" in error &&
+    error.name === "Canceled" &&
+    "message" in error &&
+    error.message === "Canceled"
+  );
+}
+
 /** Logging must never delay an operation, replace its error, or reject another promise. */
 export function logError(event: string, error: unknown, context: ErrorLogContext = {}): void {
   try {
     if (typeof error === "object" && error !== null && recorded.has(error)) {
+      return;
+    }
+    if (isMonacoCancellation(error)) {
       return;
     }
     const normalized = normalizeLogError(error);
@@ -107,13 +121,26 @@ export function logError(event: string, error: unknown, context: ErrorLogContext
   }
 }
 
-export function logCommandError(command: string, error: unknown, path?: string): void {
+export function logCommandError(
+  command: string,
+  error: unknown,
+  path?: string,
+  expectedCodes?: readonly string[],
+): void {
   // Updater failures are also produced by its native scheduler.
   if (command === "check_update" || command === "install_update") {
     if (typeof error === "object" && error !== null) {
       recorded.add(error);
     }
     return;
+  }
+  try {
+    const code = normalizeLogError(error).code;
+    if (code && expectedCodes?.includes(code)) {
+      return;
+    }
+  } catch {
+    // Hostile error getters cannot break command error handling.
   }
   logError("command_failed", error, { command, path });
 }

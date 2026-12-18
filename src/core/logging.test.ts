@@ -84,8 +84,9 @@ it("preserves full error details alongside simplified notification summaries", a
   expect(useApp.getState().noticeDetails).toBe(rawWithStack);
 });
 
-it("ignores expected control flow and native-owned update errors", async () => {
+it("ignores expected control flow, Monaco cancellations, and native-owned update errors", async () => {
   const { logError, logCommandError } = await import("./logging");
+  const { call } = await import("./bridge");
   for (const code of [
     "cancelled",
     "workspaceTrust",
@@ -95,10 +96,25 @@ it("ignores expected control flow and native-owned update errors", async () => {
   ]) {
     logError("test", { code, message: "expected" });
   }
+  const monacoCanceled = new Error("Canceled");
+  monacoCanceled.name = "Canceled";
+  logError("unhandled_rejection", monacoCanceled);
   const failure = new Error("Update failed");
   logCommandError("check_update", failure);
   logError("outer", failure);
+  const missing = { code: "notFound", message: "Missing file" };
+  mocks.invoke.mockRejectedValueOnce(missing);
+  await expect(
+    call("inspect_file", { path: "C:/project/missing.ts" }, { expectedCodes: ["notFound"] }),
+  ).rejects.toBe(missing);
   expect(mocks.write).not.toHaveBeenCalled();
+
+  const ioFailure = { code: "io", message: "Disk error" };
+  mocks.invoke.mockRejectedValueOnce(ioFailure);
+  await expect(
+    call("inspect_file", { path: "C:/project/missing.ts" }, { expectedCodes: ["notFound"] }),
+  ).rejects.toBe(ioFailure);
+  expect(mocks.write).toHaveBeenCalledTimes(1);
 });
 
 it("deduplicates rethrown objects and bounds repeated errors", async () => {

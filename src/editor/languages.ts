@@ -63,19 +63,27 @@ class IpcReader extends AbstractMessageReader {
     this.fireClose();
   }
 }
+function isDocumentTrustError(error: unknown) {
+  return (
+    typeof error === "object" && error !== null && "code" in error && error.code === "languageTrust"
+  );
+}
+
 class IpcWriter extends AbstractMessageWriter {
   queue = Promise.resolve();
   constructor(private id: string) {
     super();
   }
   write(message: Message) {
-    this.queue = this.queue
-      .then(() => call<void>("lsp_send", { serverId: this.id, message }))
-      .catch((e) => {
+    const send = this.queue.then(() => call<void>("lsp_send", { serverId: this.id, message }));
+    // Keep the send queue resolved so a rejected document message never poisons subsequent LSP traffic.
+    this.queue = send.catch(() => {});
+    return send.catch((e) => {
+      if (!isDocumentTrustError(e)) {
         this.fireError(e);
-        throw e;
-      });
-    return this.queue;
+      }
+      throw e;
+    });
   }
   end() {
     this.fireClose();
@@ -93,8 +101,11 @@ const clients = new Map<string, MonacoLanguageClient>();
 const starting = new Map<string, Promise<void>>();
 const failures = new Set<string>();
 const failureDetails = new Map<string, string>();
+const crashes = new Map<string, number[]>();
 const references = new Map<string, { dispose(): void }>();
 const startupTimeout = "Language server initialization timed out after 30 seconds.";
+const crashWindowMs = 180_000;
+const maxCrashRestarts = 3;
 let languageEpoch = 0;
 let stopping: Promise<void> | undefined;
 let startsPaused = false;
@@ -115,7 +126,7 @@ const supported = new Set([
   "rust",
 ]);
 const serviceLanguages = new Set([...supported, "vue"]);
-const formattingLanguages = new Set([...supported, "markdown"]);
+const formattingLanguages = new Set([...supported, "vue", "markdown"]);
 export const canFormat = (language: string) => formattingLanguages.has(language);
 function key(language: string) {
   return ["typescriptreact", "javascript", "javascriptreact"].includes(language)
@@ -306,9 +317,9 @@ export async function ensureLanguage(id: string, language: string) {
       }
       const previous = clients.get("typescript");
       if (previous) {
+        clients.delete("typescript");
         await previous.stop(2000).catch(() => {});
         await call("lsp_stop", { serverId: "typescript" });
-        clients.delete("typescript");
       }
       failures.delete("typescript");
       failureDetails.delete("typescript");
@@ -330,9 +341,52 @@ export async function ensureLanguage(id: string, language: string) {
 }
 
 function languageSelector(serverId: string, language: string) {
-  return serverId === "typescript"
-    ? [...typescriptLanguages, ...(language === "vue-typescript" ? ["vue"] : [])]
-    : [language];
+  const languages =
+    serverId === "typescript"
+      ? [...typescriptLanguages, ...(language === "vue-typescript" ? ["vue"] : [])]
+      : [language];
+  return languages.map((lang) => ({ scheme: "file", language: lang }));
+}
+
+async function recoverCrashedLanguage(serverId: string, root: string | null, epoch: number) {
+  if (stopping || startsPaused || epoch !== languageEpoch) {
+    return;
+  }
+  const now = Date.now();
+  const recent = (crashes.get(serverId) ?? []).filter((at) => now - at < crashWindowMs);
+  recent.push(now);
+  crashes.set(serverId, recent);
+  if (recent.length > maxCrashRestarts) {
+    setApp({ languageStatus: `${serverId} stopped` });
+    notify(
+      `The ${serverId} language service stopped unexpectedly. Use Language: Restart Language Services to start it again.`,
+    );
+    return;
+  }
+  setApp({ languageStatus: `Restarting ${serverId}` });
+  if (serverId === "typescript" && vueEnabled) {
+    const vue = clients.get("vue");
+    if (vue) {
+      clients.delete("vue");
+      await vue.stop(2000).catch(() => {});
+      await call("lsp_stop", { serverId: "vue" }).catch(() => {});
+    }
+    if (epoch !== languageEpoch || stopping || startsPaused) {
+      return;
+    }
+    await startLanguage("typescript", "vue-typescript", root, epoch);
+    if (epoch === languageEpoch && !stopping && !startsPaused && clients.has("typescript")) {
+      await startLanguage("vue", "vue", root, epoch);
+    }
+    return;
+  }
+  if (serverId === "vue" && !clients.has("typescript")) {
+    await startLanguage("typescript", "vue-typescript", root, epoch);
+    if (epoch !== languageEpoch || stopping || startsPaused || !clients.has("typescript")) {
+      return;
+    }
+  }
+  await startLanguage(serverId, languageServerKind(serverId), root, epoch);
 }
 
 function reportLanguageStartFailure(serverId: string, error: unknown, clientCreated: boolean) {
@@ -374,15 +428,20 @@ async function startLanguage(
     const writer = new IpcWriter(serverId);
     const handleEvent = (event: { sequence: number; kind: string; message: Message | string }) => {
       if (event.kind === "message") {
-        if (event.message && typeof event.message === "object") {
-          reader.accept(event.message);
+        try {
+          if (event.message && typeof event.message === "object") {
+            reader.accept(event.message);
+          }
+        } catch (error) {
+          logError("language_message_failed", error, { command: serverId });
+        } finally {
+          void call("lsp_ack", { serverId, sequence: event.sequence }).catch(() => {});
         }
-        void call("lsp_ack", { serverId, sequence: event.sequence }).catch(() => {});
       } else if (event.kind === "exit") {
         reader.close();
         if (epoch === languageEpoch && clients.get(serverId) === client) {
           clients.delete(serverId);
-          setApp({ languageStatus: `${serverId} stopped` });
+          void recoverCrashedLanguage(serverId, root, epoch);
         }
       } else if (event.kind === "error" && epoch === languageEpoch) {
         notify(`Could not communicate with the ${serverId} language service.`);
@@ -621,6 +680,7 @@ export async function stopLanguages() {
     clients.clear();
     failures.clear();
     failureDetails.clear();
+    crashes.clear();
     vueEnabled = false;
     enablingVue = undefined;
   })();

@@ -1,3 +1,7 @@
+export type CallOptions = {
+  expectedCodes?: readonly string[];
+};
+
 export type ErrorLogContext = {
   command?: string;
   path?: string;

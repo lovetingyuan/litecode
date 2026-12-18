@@ -1,3 +1,4 @@
+import { createModelReference } from "@codingame/monaco-vscode-api/monaco";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { call, desktop } from "../core/bridge";
@@ -51,6 +52,8 @@ type BrowserStoreData = {
 };
 
 const notepadModels = new Map<string, monaco.editor.ITextModel>();
+const modelReferences = new Map<string, monaco.IDisposable>();
+const pendingModelReferences = new WeakSet<monaco.editor.ITextModel>();
 const modelSubscriptions = new Map<string, monaco.IDisposable>();
 const viewStates = new Map<string, monaco.editor.ICodeEditorViewState | null>();
 const pendingSaves = new Map<string, { timer: ReturnType<typeof setTimeout>; content: string }>();
@@ -215,10 +218,31 @@ function applyNotepadModelLanguage(
     .catch(() => {});
 }
 
+function retainNotepadModelReference(id: string, model: monaco.editor.ITextModel) {
+  if (modelReferences.has(id) || pendingModelReferences.has(model) || model.isDisposed()) {
+    return;
+  }
+  pendingModelReferences.add(model);
+  // VS Code's transient references (such as word highlighting) dispose the underlying
+  // text model when the refcount hits zero unless Notepad holds an owning reference.
+  void createModelReference(model.uri)
+    .then((reference) => {
+      if (notepadModels.get(id) !== model || model.isDisposed()) {
+        reference.dispose();
+        return;
+      }
+      modelReferences.set(id, reference);
+    })
+    .catch(() => {
+      pendingModelReferences.delete(model);
+    });
+}
+
 export function ensureNotepadModel(id: string, format: string, initialText: string) {
   const existing = notepadModels.get(id);
   if (existing && !existing.isDisposed()) {
     applyNotepadModelLanguage(id, existing, format);
+    retainNotepadModelReference(id, existing);
     return existing;
   }
   const language = modelLanguageForNote(id, format, useNotepad.getState().syntaxHighlight);
@@ -241,6 +265,7 @@ export function ensureNotepadModel(id: string, format: string, initialText: stri
   model.updateOptions({ tabSize: 4, insertSpaces: true });
   applyNotepadModelLanguage(id, model, format, true);
   notepadModels.set(id, model);
+  retainNotepadModelReference(id, model);
   modelSubscriptions.get(id)?.dispose();
   modelSubscriptions.set(
     id,
@@ -270,6 +295,8 @@ function disposeNotepadModel(id: string) {
   }
   modelSubscriptions.get(id)?.dispose();
   modelSubscriptions.delete(id);
+  const reference = modelReferences.get(id);
+  modelReferences.delete(id);
   const model = notepadModels.get(id);
   notepadModels.delete(id);
   viewStates.delete(id);
@@ -277,6 +304,10 @@ function disposeNotepadModel(id: string) {
     if (editorInstance?.getModel() === model) {
       editorInstance.setModel(null);
     }
+  }
+  if (reference) {
+    reference.dispose();
+  } else if (model && !model.isDisposed()) {
     model.dispose();
   }
   updateSavingFlag();

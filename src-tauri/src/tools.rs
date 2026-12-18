@@ -304,6 +304,7 @@ pub async fn format_document(
                 "less" => "less",
                 "json" => "json",
                 "markdown" => "md",
+                "vue" => "vue",
                 _ => {
                     return Err(AppError::new(
                         "formatter",
@@ -365,6 +366,10 @@ pub async fn format_document(
                 }
             }
         } else {
+            let config_settings = settings(&window, state);
+            let use_editorconfig = config_settings["prettier.useEditorConfig"]
+                .as_bool()
+                .unwrap_or(true);
             let script = if let Some(script) = find_prettier(&path)? {
                 sources.push(script.clone());
                 script
@@ -380,7 +385,11 @@ pub async fn format_document(
             command = Command::new(node(&window, state)?);
             command
                 .arg(process_path(&script))
-                .arg("--editorconfig")
+                .arg(if use_editorconfig {
+                    "--editorconfig"
+                } else {
+                    "--no-editorconfig"
+                })
                 .arg("--stdin-filepath")
                 .arg(&path);
             // A .json filename may still be a JSONC document (for example tsconfig.json).
@@ -392,7 +401,9 @@ pub async fn format_document(
                 command.arg("--config").arg(process_path(&config));
             } else {
                 // --no-config also skips EditorConfig in Prettier's CLI.
-                std::io::Write::write_all(&mut empty_config, b"{}")?;
+                let fallback = serde_json::to_vec(&prettier_fallback_config(&config_settings))?;
+                std::io::Write::write_all(&mut empty_config, &fallback)?;
+                std::io::Write::flush(&mut empty_config)?;
                 command.arg("--config").arg(empty_config.path());
             }
         }
@@ -590,6 +601,79 @@ pub async fn install_tools(
     Ok("Pinned TypeScript Native, TypeScript compatibility server and Vue Language Tools installed. npm verified package integrity against the bundled lockfile.".into())
 }
 
+fn prettier_fallback_config(settings: &serde_json::Value) -> serde_json::Value {
+    let mut config = serde_json::Map::new();
+    if let Some(width) = settings["prettier.printWidth"]
+        .as_u64()
+        .filter(|value| (1..=10000).contains(value))
+    {
+        config.insert("printWidth".into(), width.into());
+    }
+    if let Some(width) = settings["prettier.tabWidth"]
+        .as_u64()
+        .filter(|value| (1..=16).contains(value))
+    {
+        config.insert("tabWidth".into(), width.into());
+    }
+    for (setting, option) in [
+        ("prettier.useTabs", "useTabs"),
+        ("prettier.semi", "semi"),
+        ("prettier.singleQuote", "singleQuote"),
+        ("prettier.jsxSingleQuote", "jsxSingleQuote"),
+        ("prettier.bracketSpacing", "bracketSpacing"),
+        ("prettier.bracketSameLine", "bracketSameLine"),
+        (
+            "prettier.vueIndentScriptAndStyle",
+            "vueIndentScriptAndStyle",
+        ),
+        ("prettier.singleAttributePerLine", "singleAttributePerLine"),
+    ] {
+        if let Some(value) = settings[setting].as_bool() {
+            config.insert(option.into(), value.into());
+        }
+    }
+    for (setting, option, allowed) in [
+        (
+            "prettier.endOfLine",
+            "endOfLine",
+            &["lf", "crlf", "cr", "auto"][..],
+        ),
+        (
+            "prettier.quoteProps",
+            "quoteProps",
+            &["as-needed", "consistent", "preserve"][..],
+        ),
+        (
+            "prettier.trailingComma",
+            "trailingComma",
+            &["all", "es5", "none"][..],
+        ),
+        (
+            "prettier.arrowParens",
+            "arrowParens",
+            &["always", "avoid"][..],
+        ),
+        (
+            "prettier.proseWrap",
+            "proseWrap",
+            &["always", "never", "preserve"][..],
+        ),
+        (
+            "prettier.htmlWhitespaceSensitivity",
+            "htmlWhitespaceSensitivity",
+            &["css", "strict", "ignore"][..],
+        ),
+    ] {
+        if let Some(value) = settings[setting]
+            .as_str()
+            .filter(|value| allowed.contains(value))
+        {
+            config.insert(option.into(), value.into());
+        }
+    }
+    serde_json::Value::Object(config)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -615,5 +699,52 @@ mod tests {
         ] {
             assert_eq!(process_path(Path::new(input)), PathBuf::from(expected));
         }
+    }
+
+    #[test]
+    fn prettier_fallback_config_omits_null_editorconfig_fields_and_filters_invalid_values() {
+        let defaults = crate::configuration::defaults();
+        let fallback = prettier_fallback_config(&defaults);
+        assert!(fallback.get("printWidth").is_none());
+        assert!(fallback.get("tabWidth").is_none());
+        assert!(fallback.get("useTabs").is_none());
+        assert!(fallback.get("endOfLine").is_none());
+        assert_eq!(fallback["semi"], true);
+        assert_eq!(fallback["singleQuote"], false);
+        assert_eq!(fallback["trailingComma"], "all");
+        assert_eq!(fallback["vueIndentScriptAndStyle"], false);
+
+        let custom = serde_json::json!({
+            "prettier.printWidth": 100,
+            "prettier.tabWidth": 4,
+            "prettier.useTabs": true,
+            "prettier.endOfLine": "lf",
+            "prettier.semi": false,
+            "prettier.singleQuote": true,
+            "prettier.vueIndentScriptAndStyle": true,
+            "prettier.singleAttributePerLine": true,
+            "prettier.trailingComma": "es5",
+            "prettier.arrowParens": "avoid",
+        });
+        let config = prettier_fallback_config(&custom);
+        assert_eq!(config["printWidth"], 100);
+        assert_eq!(config["tabWidth"], 4);
+        assert_eq!(config["useTabs"], true);
+        assert_eq!(config["endOfLine"], "lf");
+        assert_eq!(config["semi"], false);
+        assert_eq!(config["singleQuote"], true);
+        assert_eq!(config["vueIndentScriptAndStyle"], true);
+        assert_eq!(config["singleAttributePerLine"], true);
+        assert_eq!(config["trailingComma"], "es5");
+        assert_eq!(config["arrowParens"], "avoid");
+
+        let invalid = serde_json::json!({
+            "prettier.printWidth": 0,
+            "prettier.tabWidth": 99,
+            "prettier.endOfLine": "invalid",
+            "prettier.semi": "false",
+            "prettier.trailingComma": "unknown",
+        });
+        assert_eq!(prettier_fallback_config(&invalid), serde_json::json!({}));
     }
 }

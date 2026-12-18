@@ -20,7 +20,12 @@ import "@codingame/monaco-vscode-api/vscode/vs/editor/contrib/smartSelect/browse
 import "@codingame/monaco-vscode-api/vscode/vs/editor/contrib/inlayHints/browser/inlayHintsContribution";
 import "@codingame/monaco-vscode-api/vscode/vs/editor/contrib/semanticTokens/browser/viewportSemanticTokens";
 import "@codingame/monaco-vscode-api/vscode/vs/editor/contrib/wordHighlighter/browser/wordHighlighter";
-import { getService, IOpenerService } from "@codingame/monaco-vscode-api";
+import {
+  getService,
+  IModelService,
+  IOpenerService,
+  ITextModelService,
+} from "@codingame/monaco-vscode-api";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { desktop } from "../core/bridge";
 import { notifyError } from "../store/store";
@@ -99,5 +104,15 @@ export async function configureLinkOpener() {
         return false;
       }
     },
+  });
+}
+
+export async function configureNotepadModelProvider() {
+  const [textModelService, modelService] = await Promise.all([
+    getService(ITextModelService),
+    getService(IModelService),
+  ]);
+  textModelService.registerTextModelContentProvider("notepad", {
+    provideTextContent: async (resource) => modelService.getModel(resource),
   });
 }

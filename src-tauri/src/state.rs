@@ -424,13 +424,30 @@ impl AppState {
     }
 
     pub fn require_language_path(&self, label: &str, path: &Path) -> Result<PathBuf> {
+        self.require_language_path_with_missing(label, path, false)
+    }
+
+    pub fn require_language_path_allow_missing(&self, label: &str, path: &Path) -> Result<PathBuf> {
+        self.require_language_path_with_missing(label, path, true)
+    }
+
+    fn require_language_path_with_missing(
+        &self,
+        label: &str,
+        path: &Path,
+        allow_missing: bool,
+    ) -> Result<PathBuf> {
         let root = self.require_workspace_trust(label)?.ok_or_else(|| {
             AppError::new(
                 "languageTrust",
                 "Open and trust a workspace folder before using language services.",
             )
         })?;
-        let path = canonical(path)?;
+        let path = if allow_missing {
+            recovery_path(path)?
+        } else {
+            canonical(path)?
+        };
         if !path.starts_with(&root) {
             return Err(AppError::new(
                 "languageTrust",
@@ -726,6 +743,24 @@ mod tests {
         .unwrap();
         assert_eq!(
             state.require_language_path("main", &file).unwrap_err().code,
+            "languageTrust"
+        );
+        fs::remove_file(dir.path().join("tsconfig.json")).unwrap();
+        let deleted = root.join("removed-dir/App.vue");
+        assert!(state.require_language_path("main", &deleted).is_err());
+        assert!(
+            state
+                .require_language_path_allow_missing("main", &deleted)
+                .is_ok()
+        );
+        assert_eq!(
+            state
+                .require_language_path_allow_missing(
+                    "main",
+                    &dir.path().join("missing/outside.vue")
+                )
+                .unwrap_err()
+                .code,
             "languageTrust"
         );
     }

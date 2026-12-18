@@ -3,9 +3,12 @@ import type { editor } from "monaco-editor";
 import { notify } from "../store/store";
 
 type ClientOptions = {
-  messageTransports: { reader: { listen: (callback: (message: unknown) => void) => unknown } };
+  messageTransports: {
+    reader: { listen: (callback: (message: unknown) => void) => unknown };
+    writer: { write: (message: unknown) => Promise<void> };
+  };
   clientOptions: {
-    documentSelector: string[];
+    documentSelector: { scheme: string; language: string }[];
     initializationOptions: Record<string, unknown>;
     workspaceFolder?: { uri: string };
     middleware: {
@@ -17,6 +20,7 @@ type ClientOptions = {
 const mocks = vi.hoisted(() => ({
   call: vi.fn(),
   ask: vi.fn(),
+  writerError: vi.fn(),
   messages: [] as unknown[],
   callbacks: new Map<number, (message: unknown) => void>(),
   reference: vi.fn(),
@@ -36,7 +40,12 @@ vi.mock("vscode-jsonrpc/browser", () => ({
   AbstractMessageReader: class {
     fireClose() {}
   },
-  AbstractMessageWriter: class {},
+  AbstractMessageWriter: class {
+    fireError(error: unknown) {
+      mocks.writerError(error);
+    }
+    fireClose() {}
+  },
 }));
 vi.mock("vscode", () => ({
   Uri: { file: (path: string) => path },
@@ -210,13 +219,15 @@ it("upgrades TypeScript once for concurrent Vue documents and restores normal se
   expect(previous.running).toBe(false);
   expect(mocks.clients).toHaveLength(3);
   expect(mocks.clients[1].options.clientOptions.documentSelector).toEqual([
-    "typescript",
-    "javascript",
-    "typescriptreact",
-    "javascriptreact",
-    "vue",
+    { scheme: "file", language: "typescript" },
+    { scheme: "file", language: "javascript" },
+    { scheme: "file", language: "typescriptreact" },
+    { scheme: "file", language: "javascriptreact" },
+    { scheme: "file", language: "vue" },
   ]);
-  expect(mocks.clients[2].options.clientOptions.documentSelector).toEqual(["vue"]);
+  expect(mocks.clients[2].options.clientOptions.documentSelector).toEqual([
+    { scheme: "file", language: "vue" },
+  ]);
   expect(
     mocks.call.mock.calls
       .filter(([command]) => command === "lsp_start")
@@ -224,10 +235,13 @@ it("upgrades TypeScript once for concurrent Vue documents and restores normal se
   ).toEqual(["typescript", "vue-typescript", "vue"]);
   oldChannel.onmessage({ kind: "exit" });
   expect(languageReport().services).toHaveLength(2);
-  expect(canFormat("vue")).toBe(false);
+  expect(canFormat("vue")).toBe(true);
   await stopLanguages();
   await ensureLanguage("doc", "typescript");
-  expect(mocks.clients[3].options.clientOptions.documentSelector).not.toContain("vue");
+  expect(mocks.clients[3].options.clientOptions.documentSelector).not.toContainEqual({
+    scheme: "file",
+    language: "vue",
+  });
 });
 
 it("passes native initialization options and forwards Vue requests to TypeScript, answering errors too", async () => {
@@ -375,4 +389,90 @@ it("does not retry or register an old client when the workspace changes during t
   expect(languageReport().services).toHaveLength(0);
   expect(mocks.call.mock.calls.filter(([command]) => command === "lsp_start")).toHaveLength(0);
   expect(mocks.reference).not.toHaveBeenCalled();
+});
+
+it("keeps delivering LSP messages after a rejected send without poisoning the writer queue", async () => {
+  const trustError = { code: "languageTrust", message: "Outside workspace" };
+  let sendCount = 0;
+  mocks.call.mockImplementation(async (command) => {
+    if (command === "lsp_start") {
+      return { description: "service", initializationOptions: {} };
+    }
+    if (command === "lsp_send") {
+      sendCount++;
+      if (sendCount === 1) {
+        throw trustError;
+      }
+    }
+  });
+  const { ensureLanguage } = await import("./languages");
+  await ensureLanguage("doc", "typescript");
+  const writer = mocks.clients[0].options.messageTransports.writer;
+  await expect(writer.write({ jsonrpc: "2.0", method: "textDocument/didOpen" })).rejects.toBe(
+    trustError,
+  );
+  expect(mocks.writerError).not.toHaveBeenCalled();
+  await expect(
+    writer.write({ jsonrpc: "2.0", id: 1, method: "textDocument/definition" }),
+  ).resolves.toBeUndefined();
+  expect(mocks.call.mock.calls.filter(([command]) => command === "lsp_send")).toHaveLength(2);
+});
+
+it("acknowledges LSP messages even if a listener throws and auto-restarts crashed services up to the limit", async () => {
+  const channels: { id: number }[] = [];
+  mocks.call.mockImplementation(async (command, args) => {
+    if (command === "lsp_start") {
+      channels.push(args.onEvent);
+      return { description: "service", initializationOptions: {} };
+    }
+  });
+  const { ensureLanguage, languageReport } = await import("./languages");
+  await ensureLanguage("doc", "typescript");
+  const reader = mocks.clients[0].options.messageTransports.reader;
+  reader.listen(() => {
+    throw new Error("boom");
+  });
+  mocks.callbacks.get(channels[0].id)!({
+    index: 0,
+    message: { kind: "message", sequence: 7, message: { jsonrpc: "2.0", method: "test" } },
+  });
+  expect(mocks.call).toHaveBeenCalledWith("lsp_ack", { serverId: "typescript", sequence: 7 });
+
+  // Unexpected exits restart up to 3 times within the crash window, then stop retrying.
+  for (let i = 0; i < 3; i++) {
+    mocks.callbacks.get(channels[i].id)!({
+      index: i === 0 ? 1 : 0,
+      message: { kind: "exit", sequence: 0 },
+    });
+    await vi.waitFor(() => {
+      expect(channels).toHaveLength(i + 2);
+      expect(languageReport().services).toHaveLength(1);
+    });
+  }
+  mocks.callbacks.get(channels[3].id)!({ index: 0, message: { kind: "exit", sequence: 0 } });
+  await Promise.resolve();
+  expect(channels).toHaveLength(4);
+  expect(languageReport().services).toHaveLength(0);
+  expect(notify).toHaveBeenLastCalledWith(
+    "The typescript language service stopped unexpectedly. Use Language: Restart Language Services to start it again.",
+  );
+});
+
+it("formats Vue documents through the native formatter", async () => {
+  const { canFormat, formatModelText } = await import("./languages");
+  expect(canFormat("vue")).toBe(true);
+  const input = "<template><div  >hi</div></template>";
+  const output = "<template>\n  <div>hi</div>\n</template>\n";
+  mocks.call.mockResolvedValueOnce(output);
+  // Only the methods read by formatModelText are needed in this formatter boundary test.
+  const text = await formatModelText({
+    getLanguageId: () => "vue",
+    getValue: () => input,
+  } as unknown as editor.ITextModel);
+  expect(text).toBe(output);
+  expect(mocks.call).toHaveBeenCalledWith("format_document", {
+    path: null,
+    text: input,
+    language: "vue",
+  });
 });
