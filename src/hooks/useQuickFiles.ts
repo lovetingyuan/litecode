@@ -16,6 +16,18 @@ export function useQuickFiles(
 ) {
   const active = query !== null;
   const service = useRef<QuickFileSearch | null>(null);
+  const syncedWorkspace = useRef<{
+    service: QuickFileSearch;
+    index: { input: unknown; paths: string[]; excludes: IExpression };
+    root: string | null;
+    excludes: IExpression;
+  } | null>(null);
+  const syncedOpen = useRef<{
+    service: QuickFileSearch;
+    root: string | null;
+    openPathsKey: string;
+    excludes: IExpression;
+  } | null>(null);
   const [pending, startTransition] = useTransition();
   const indexInput = useMemo(
     () => ({ root, fileIndexVersion, settingsKey }),
@@ -52,6 +64,8 @@ export function useQuickFiles(
     return () => {
       service.current?.dispose();
       service.current = null;
+      syncedWorkspace.current = null;
+      syncedOpen.current = null;
     };
   }, []);
   useEffect(() => {
@@ -100,26 +114,59 @@ export function useQuickFiles(
     };
   }, [root, indexInput, excludes, active, index]);
   useEffect(() => {
-    // Replay both snapshots when file search first creates the worker or reopens.
-    if (active && index?.input === indexInput) {
-      service.current?.update({
-        kind: "workspace",
-        root,
-        paths: index.paths,
-        excludes: effectiveExcludes,
-      });
-    }
-  }, [active, index, indexInput, root, effectiveExcludes]);
-  useEffect(() => {
-    if (!active) {
+    // Only resync the workspace list when the worker or underlying snapshot actually changed.
+    if (!active || index?.input !== indexInput || !service.current) {
       return;
     }
-    service.current?.update({
+    const previous = syncedWorkspace.current;
+    if (
+      previous &&
+      previous.service === service.current &&
+      previous.index === index &&
+      previous.root === root &&
+      previous.excludes === effectiveExcludes
+    ) {
+      return;
+    }
+    service.current.update({
+      kind: "workspace",
+      root,
+      paths: index.paths,
+      excludes: effectiveExcludes,
+    });
+    syncedWorkspace.current = {
+      service: service.current,
+      index,
+      root,
+      excludes: effectiveExcludes,
+    };
+  }, [active, index, indexInput, root, effectiveExcludes]);
+  useEffect(() => {
+    if (!active || !service.current) {
+      return;
+    }
+    const previous = syncedOpen.current;
+    if (
+      previous &&
+      previous.service === service.current &&
+      previous.root === root &&
+      previous.openPathsKey === openPathsKey &&
+      previous.excludes === effectiveExcludes
+    ) {
+      return;
+    }
+    service.current.update({
       kind: "open",
       root,
       paths: JSON.parse(openPathsKey) as string[],
       excludes: effectiveExcludes,
     });
+    syncedOpen.current = {
+      service: service.current,
+      root,
+      openPathsKey,
+      excludes: effectiveExcludes,
+    };
   }, [active, root, openPathsKey, effectiveExcludes]);
   useEffect(() => {
     if (query === null || index?.input !== indexInput) {

@@ -4,16 +4,16 @@ use crate::{
     state::AppState,
 };
 use git2::{Repository, Status, StatusOptions};
-use notify::{RecursiveMode, Watcher};
+use notify::{Config as NotifyConfig, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::Serialize;
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tauri::{Emitter, Manager};
 
@@ -384,6 +384,41 @@ pub struct WorkspaceChanges {
     pub git_paths: Vec<String>,
 }
 
+const WATCH_DEBOUNCE: Duration = Duration::from_millis(350);
+
+struct WatchSignal {
+    queue: Mutex<ChangeQueue>,
+    ready: Condvar,
+}
+
+impl WatchSignal {
+    fn new() -> Self {
+        Self {
+            queue: Mutex::new(ChangeQueue::default()),
+            ready: Condvar::new(),
+        }
+    }
+}
+
+pub struct WorkspaceWatcher {
+    inner: RecommendedWatcher,
+    signal: Arc<WatchSignal>,
+}
+
+impl WorkspaceWatcher {
+    fn watch(&mut self, path: &Path, mode: RecursiveMode) -> notify::Result<()> {
+        self.inner.watch(path, mode)
+    }
+}
+
+impl Drop for WorkspaceWatcher {
+    fn drop(&mut self) {
+        let mut queue = self.signal.queue.lock_recover();
+        queue.stopped = true;
+        self.signal.ready.notify_all();
+    }
+}
+
 #[derive(Default)]
 pub struct ChangeQueue {
     paths: HashMap<String, bool>,
@@ -391,8 +426,21 @@ pub struct ChangeQueue {
     rescan: bool,
     git_changed: bool,
     file_index_changed: bool,
+    notified: bool,
+    stopped: bool,
 }
 impl ChangeQueue {
+    fn has_pending(&self) -> bool {
+        !self.paths.is_empty() || self.rescan || self.git_changed
+    }
+
+    fn wake_due(&mut self) -> bool {
+        if self.notified || self.stopped || !self.has_pending() {
+            return false;
+        }
+        self.notified = true;
+        true
+    }
     fn push(&mut self, root: &Path, event: notify::Result<notify::Event>) {
         let event = match event {
             Ok(event) => event,
@@ -464,7 +512,8 @@ impl ChangeQueue {
         }
     }
     fn take(&mut self, root: &Path, session: u64) -> Option<WorkspaceChanges> {
-        if self.paths.is_empty() && !self.rescan && !self.git_changed {
+        self.notified = false;
+        if !self.has_pending() {
             return None;
         }
         Some(WorkspaceChanges {
@@ -494,63 +543,101 @@ fn ignored_watch_path(path: &Path) -> bool {
 }
 
 pub fn watch(app: &tauri::AppHandle, label: &str, root: PathBuf) -> Result<()> {
-    let pending = Arc::new(Mutex::new(ChangeQueue::default()));
-    let dirty = pending.clone();
+    let signal = Arc::new(WatchSignal::new());
+    let dirty = Arc::clone(&signal);
     let repositories = Arc::new(RepositoryIndex::default());
     let watched_repositories = repositories.clone();
+    let quick_files = Arc::new(crate::quick_files::QuickFileCache::default());
+    let watched_quick_files = Arc::clone(&quick_files);
     let watched_root = root.clone();
-    let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-        if let Ok(event) = &event {
-            if event.need_rescan() || event.paths.is_empty() {
-                watched_repositories.invalidate();
-            }
-            if matches!(event.kind, notify::EventKind::Access(_)) {
-                return;
-            }
-            if !event.paths.is_empty() && event.paths.iter().all(|path| ignored_watch_path(path)) {
-                return;
-            }
-            for path in &event.paths {
-                watched_repositories.invalidate_path(path);
-                if !path.starts_with(&watched_root) {
-                    continue;
-                }
-                if let Some(metadata) = path
-                    .ancestors()
-                    .find(|path| path.file_name().is_some_and(|name| name == ".git"))
-                    && let Some(repository) = metadata.parent()
-                {
-                    watched_repositories
-                        .repositories
-                        .lock_recover()
-                        .insert(repository.to_path_buf());
-                }
-            }
-        } else {
-            watched_repositories.invalidate();
-        }
-        let mut queue = dirty.lock_recover();
-        if event.as_ref().is_ok_and(|event| {
-            !event.paths.is_empty() && event.paths.iter().all(|p| !p.starts_with(&watched_root))
-        }) {
-            queue.git_changed = true;
+    let config = NotifyConfig::default().with_follow_symlinks(false);
+    let mut inner = RecommendedWatcher::new(
+        move |event: notify::Result<notify::Event>| {
             if let Ok(event) = &event {
+                if event.need_rescan() || event.paths.is_empty() {
+                    watched_repositories.invalidate();
+                    watched_quick_files.invalidate();
+                }
+                if matches!(event.kind, notify::EventKind::Access(_)) {
+                    return;
+                }
+                if !event.paths.is_empty()
+                    && event.paths.iter().all(|path| ignored_watch_path(path))
+                {
+                    return;
+                }
+                let structural = matches!(
+                    event.kind,
+                    notify::EventKind::Create(_)
+                        | notify::EventKind::Remove(_)
+                        | notify::EventKind::Modify(notify::event::ModifyKind::Name(_))
+                );
+                let rescan_kind = matches!(
+                    event.kind,
+                    notify::EventKind::Any
+                        | notify::EventKind::Other
+                        | notify::EventKind::Modify(notify::event::ModifyKind::Any)
+                );
                 for path in &event.paths {
-                    queue.git_paths.insert(crate::git::visible(path));
+                    watched_repositories.invalidate_path(path);
+                    if !path.starts_with(&watched_root) {
+                        continue;
+                    }
+                    if let Some(metadata) = path
+                        .ancestors()
+                        .find(|path| path.file_name().is_some_and(|name| name == ".git"))
+                        && let Some(repository) = metadata.parent()
+                    {
+                        watched_repositories
+                            .repositories
+                            .lock_recover()
+                            .insert(repository.to_path_buf());
+                    }
+                    if let Ok(relative) = path.strip_prefix(&watched_root) {
+                        let rel = relative.to_string_lossy().replace('\\', "/");
+                        if rescan_kind || crate::quick_files::is_ignore_config_path(&rel) {
+                            watched_quick_files.invalidate();
+                        } else if structural && !rel.split('/').any(|part| part == ".git") {
+                            watched_quick_files.mark_dirty_relative(&rel);
+                        }
+                    }
                 }
-                if queue.git_paths.len() > 4096 {
-                    queue.git_paths.clear();
-                    queue.rescan = true;
-                }
+            } else {
+                watched_repositories.invalidate();
+                watched_quick_files.invalidate();
             }
-        } else {
-            queue.push(&watched_root, event);
-        }
-    })
+            let mut queue = dirty.queue.lock_recover();
+            if event.as_ref().is_ok_and(|event| {
+                !event.paths.is_empty()
+                    && event.paths.iter().all(|p| !p.starts_with(&watched_root))
+            }) {
+                queue.git_changed = true;
+                if let Ok(event) = &event {
+                    for path in &event.paths {
+                        queue.git_paths.insert(crate::git::visible(path));
+                    }
+                    if queue.git_paths.len() > 4096 {
+                        queue.git_paths.clear();
+                        queue.rescan = true;
+                    }
+                }
+            } else {
+                queue.push(&watched_root, event);
+            }
+            if queue.wake_due() {
+                dirty.ready.notify_one();
+            }
+        },
+        config,
+    )
     .map_err(|e| AppError::new("watch", e.to_string()))?;
-    watcher
+    inner
         .watch(&root, RecursiveMode::Recursive)
         .map_err(|e| AppError::new("watch", e.to_string()))?;
+    let mut watcher = WorkspaceWatcher {
+        inner,
+        signal: Arc::clone(&signal),
+    };
     if let Ok(repo) = Repository::discover(&root) {
         watch_git_paths(&mut watcher, &repo, &root);
     }
@@ -562,16 +649,17 @@ pub fn watch(app: &tauri::AppHandle, label: &str, root: PathBuf) -> Result<()> {
         window.watcher = Some(watcher);
         window.workspace_session = session;
         window.repositories = repositories.clone();
+        window.quick_files = quick_files;
         window.git_blame = Default::default();
     }
     let handle = app.clone();
     let label_owned = label.to_owned();
     let root_owned = root.clone();
-    let discovering = pending.clone();
+    let discovering = Arc::clone(&signal);
     let discovery_handle = app.clone();
     let discovery_label = label.to_owned();
     std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(350));
+        std::thread::sleep(WATCH_DEBOUNCE);
         discover_repositories(&root_owned, &repositories, || {
             discovery_handle
                 .state::<AppState>()
@@ -594,22 +682,53 @@ pub fn watch(app: &tauri::AppHandle, label: &str, root: PathBuf) -> Result<()> {
                 }
             }
         }
-        discovering.lock_recover().git_changed = true;
+        let mut queue = discovering.queue.lock_recover();
+        queue.git_changed = true;
+        if queue.wake_due() {
+            discovering.ready.notify_one();
+        }
     });
     std::thread::spawn(move || {
         loop {
-            std::thread::sleep(Duration::from_millis(350));
-            let state = handle.state::<AppState>();
-            if state
-                .windows
-                .lock_recover()
-                .get(&label_owned)
-                .is_none_or(|window| window.workspace_session != session)
-            {
+            let mut queue = signal.queue.lock_recover();
+            while !queue.has_pending() && !queue.stopped {
+                queue = signal
+                    .ready
+                    .wait(queue)
+                    .unwrap_or_else(|error| error.into_inner());
+            }
+            if queue.stopped {
                 break;
             }
-            let event = pending.lock_recover().take(&root, session);
+            let deadline = Instant::now() + WATCH_DEBOUNCE;
+            while !queue.stopped {
+                let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                    break;
+                };
+                let (next, waited) = signal
+                    .ready
+                    .wait_timeout(queue, remaining)
+                    .unwrap_or_else(|error| error.into_inner());
+                queue = next;
+                if waited.timed_out() {
+                    break;
+                }
+            }
+            if queue.stopped {
+                break;
+            }
+            let event = queue.take(&root, session);
+            drop(queue);
             if let Some(event) = event {
+                let state = handle.state::<AppState>();
+                if state
+                    .windows
+                    .lock_recover()
+                    .get(&label_owned)
+                    .is_none_or(|window| window.workspace_session != session)
+                {
+                    break;
+                }
                 let _ = handle.emit_to(label_owned.as_str(), "workspace-changed", event);
             }
         }
@@ -617,7 +736,7 @@ pub fn watch(app: &tauri::AppHandle, label: &str, root: PathBuf) -> Result<()> {
     Ok(())
 }
 
-fn watch_git_paths(watcher: &mut notify::RecommendedWatcher, repo: &Repository, root: &Path) {
+fn watch_git_paths(watcher: &mut WorkspaceWatcher, repo: &Repository, root: &Path) {
     if let Some(workdir) = repo.workdir().and_then(|p| std::fs::canonicalize(p).ok())
         && !workdir.starts_with(root)
     {

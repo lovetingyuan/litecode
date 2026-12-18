@@ -108,7 +108,11 @@ pub async fn paste_file_clipboard(
         check_sequence(&snapshot, expected_sequence)?;
         // External sources come exclusively from the native clipboard. Do not grant
         // the renderer general access to them or hold the clipboard during disk I/O.
-        Ok(copy_sources(&snapshot.paths, &target))
+        let report = copy_sources(&snapshot.paths, &target);
+        if !report.copied.is_empty() {
+            state.mark_quick_files_dirty(&label, &target);
+        }
+        Ok(report)
     })
     .await
     .map_err(|error| AppError::new("copy", error.to_string()))?

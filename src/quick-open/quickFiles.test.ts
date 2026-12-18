@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   prepareQuickFiles,
+  QuickFileNarrowing,
   searchQuickFiles,
   type FileSearchMessage,
   type FileSearchReply,
@@ -157,6 +158,36 @@ describe("Quick file index", () => {
     expect(
       searchQuickFiles([], prepareQuickFiles(["C:\\Entry.ts"], "C:\\"), "entry")[0].description,
     ).toBe("");
+  });
+
+  it("produces identical results with narrowing cache across incremental typing, backspaces, and open-list changes", () => {
+    const workspace = prepareQuickFiles(
+      [
+        "src/components/QuickOpen.tsx",
+        "src/quick-open/quickFiles.ts",
+        "src/quick-open/quickFiles.worker.ts",
+        "src/quick-open/quickFileSearch.ts",
+        "src/utils/quickFileFilters.ts",
+        "src/components/Explorer.tsx",
+      ],
+      null,
+    );
+    const open = prepareQuickFiles(["src/quick-open/quickFiles.ts"], null);
+    const narrowing = new QuickFileNarrowing();
+
+    for (const [query, currentOpen] of [
+      ["q", open],
+      ["qf", open],
+      ["qfs", open],
+      ["qfs", []], // Closing an open file must not disappear from narrowed workspace hits.
+      ["qf ts", []],
+      ["qf", open], // Backspace falls back to full scan cleanly.
+      ["exp", open],
+    ] as const) {
+      expect(searchQuickFiles(workspace, [...currentOpen], query, narrowing)).toEqual(
+        searchQuickFiles(workspace, [...currentOpen], query),
+      );
+    }
   });
 });
 

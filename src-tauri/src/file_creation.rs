@@ -241,9 +241,15 @@ pub async fn create_workspace_entry(
 ) -> Result<CreatedEntry> {
     crate::state::blocking(window, move |window, state| {
         let _disk = state.disk_lock.write_recover();
-        with_current_root(&state, window.label(), &expected_root, session, |root| {
+        let created = with_current_root(&state, window.label(), &expected_root, session, |root| {
             create(root, &parent, &name, &kind)
-        })
+        })?;
+        if let Some(window_state) = state.windows.lock_recover().get(window.label()) {
+            window_state
+                .quick_files
+                .mark_dirty_relative(&created.relative_path);
+        }
+        Ok(created)
     })
     .await
 }
@@ -403,9 +409,18 @@ pub async fn rename_workspace_entry(
 ) -> Result<RenamedEntry> {
     crate::state::blocking(window, move |window, state| {
         let _disk = state.disk_lock.write_recover();
-        with_current_root(&state, window.label(), &expected_root, session, |root| {
+        let renamed = with_current_root(&state, window.label(), &expected_root, session, |root| {
             rename_entry(root, &source, &name)
-        })
+        })?;
+        if renamed.changed
+            && let Some(window_state) = state.windows.lock_recover().get(window.label())
+        {
+            window_state.quick_files.mark_dirty_relative(&source);
+            window_state
+                .quick_files
+                .mark_dirty_relative(&renamed.relative_path);
+        }
+        Ok(renamed)
     })
     .await
 }

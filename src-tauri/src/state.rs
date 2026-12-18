@@ -3,7 +3,7 @@ use crate::{
     error::{AppError, Result},
     files,
 };
-use notify::RecommendedWatcher;
+use crate::workspace::WorkspaceWatcher;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
@@ -91,9 +91,10 @@ pub struct WindowState {
     pub text_generations: HashMap<String, u64>,
     pub next_text_generation: u64,
     pub backup: crate::recovery::BackupState,
-    pub watcher: Option<RecommendedWatcher>,
+    pub watcher: Option<WorkspaceWatcher>,
     pub workspace_session: u64,
     pub repositories: Arc<crate::workspace::RepositoryIndex>,
+    pub quick_files: Arc<crate::quick_files::QuickFileCache>,
     pub git_blame: Arc<Mutex<crate::git::blame::Cache>>,
     pub session: serde_json::Value,
     pub drops: HashMap<String, Vec<PathBuf>>,
@@ -363,6 +364,21 @@ impl AppState {
             if key.starts_with(&format!("{label}/")) {
                 task.send_replace(true);
             }
+        }
+    }
+
+    pub fn invalidate_quick_files(&self, label: &str) {
+        if let Some(window) = self.windows.lock_recover().get(label) {
+            window.quick_files.invalidate();
+        }
+    }
+
+    pub fn mark_quick_files_dirty(&self, label: &str, path: &Path) {
+        let info = self.windows.lock_recover().get(label).map(|window| {
+            (window.root.clone(), Arc::clone(&window.quick_files))
+        });
+        if let Some((Some(root), cache)) = info {
+            cache.mark_dirty_path(&root, path);
         }
     }
     pub fn disk_operation(&self, key: String) -> Arc<Mutex<()>> {

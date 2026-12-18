@@ -313,3 +313,16 @@ fn patterns_do_not_match_workspace_ancestors() {
             .unwrap()
     );
 }
+
+#[tokio::test]
+async fn long_minified_lines_preserve_subsequent_line_numbers() {
+    let directory = fixture(&[]);
+    let root = directory.path();
+    let long_line = format!("needle{}tail_after_cap\nsecond needle\n", "x".repeat(400 * 1024));
+    fs::write(root.join("minified.js"), long_line).unwrap();
+
+    let settings = crate::configuration::defaults();
+    let (matches, _) = search(root, &query(""), &settings, &[], None).await.unwrap();
+    let lines: Vec<usize> = matches.iter().map(|m| m.line).collect();
+    assert_eq!(lines, [1, 2]);
+}

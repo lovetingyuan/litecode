@@ -16,6 +16,7 @@ use std::{
 pub(super) const MAX_FILE_SIZE: u64 = 20 * 1024 * 1024;
 const CHUNK_SIZE: usize = 256 * 1024;
 const BUFFER_MAX: usize = 1024 * 1024;
+const LONG_LINE_CAP: usize = 256 * 1024;
 const PREVIEW_MAX_CHARS: usize = 2000;
 
 pub(super) struct Worker {
@@ -212,6 +213,7 @@ impl Worker {
         let mut start = bom_len;
         let mut scanned = bom_len;
         let mut line_num = 1_usize;
+        let mut skipping_long_line = false;
         let mut matches = Vec::new();
 
         loop {
@@ -221,11 +223,76 @@ impl Worker {
             if memchr(0, &self.buffer[scanned..]).is_some() {
                 return Ok(vec![]);
             }
+            if skipping_long_line {
+                if let Some(at) = memchr(b'\n', &self.buffer[scanned..]) {
+                    let nl = scanned + at;
+                    if std::str::from_utf8(&self.buffer[..=nl]).is_err() {
+                        return Ok(vec![]);
+                    }
+                    line_num += 1;
+                    skipping_long_line = false;
+                    self.buffer.drain(..=nl);
+                    start = 0;
+                    scanned = 0;
+                    if *eof && self.buffer.is_empty() {
+                        return Ok(matches);
+                    }
+                    if self.buffer.is_empty() {
+                        let read = read_fill(file, &mut self.buffer, CHUNK_SIZE)?;
+                        if read < CHUNK_SIZE {
+                            *eof = true;
+                        }
+                    }
+                    continue;
+                }
+                if *eof {
+                    if std::str::from_utf8(&self.buffer).is_err() {
+                        return Ok(vec![]);
+                    }
+                    return Ok(matches);
+                }
+                let Some(valid_end) = utf8_valid_prefix_len(&self.buffer) else {
+                    return Ok(vec![]);
+                };
+                self.buffer.drain(..valid_end);
+                scanned = self.buffer.len();
+                let read = read_fill(file, &mut self.buffer, CHUNK_SIZE)?;
+                if read < CHUNK_SIZE {
+                    *eof = true;
+                }
+                continue;
+            }
+
             let data = &self.buffer[start..];
             let end = if *eof {
                 data.len()
             } else if let Some(at) = memrchr(b'\n', &self.buffer[scanned..]) {
                 scanned - start + at + 1
+            } else if data.len() >= LONG_LINE_CAP {
+                // Avoid buffering multi-megabyte minified lines in memory: scan the
+                // visible prefix once, then fast-forward to the next newline while
+                // still checking for NUL bytes and invalid UTF-8 across chunks.
+                let Some(cut) = utf8_valid_prefix_len(&data[..LONG_LINE_CAP]) else {
+                    return Ok(vec![]);
+                };
+                if matches.len() < limit {
+                    let text = std::str::from_utf8(&data[..cut]).expect("validated UTF-8 prefix");
+                    let _ = scan_single_line_chunk(
+                        &self.matcher,
+                        text,
+                        line_num,
+                        true,
+                        display,
+                        None,
+                        limit,
+                        &mut matches,
+                    )?;
+                }
+                self.buffer.drain(..start + cut);
+                start = 0;
+                scanned = 0;
+                skipping_long_line = true;
+                continue;
             } else {
                 scanned = self.buffer.len();
                 let room = (MAX_FILE_SIZE as usize).saturating_sub(self.buffer.len());
@@ -539,6 +606,14 @@ fn scan_whole_text(
         }
     })?;
     Ok(out)
+}
+
+fn utf8_valid_prefix_len(bytes: &[u8]) -> Option<usize> {
+    match std::str::from_utf8(bytes) {
+        Ok(_) => Some(bytes.len()),
+        Err(error) if error.error_len().is_none() => Some(error.valid_up_to()),
+        Err(_) => None,
+    }
 }
 
 fn utf16_len(s: &str) -> usize {

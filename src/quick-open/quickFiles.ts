@@ -144,6 +144,51 @@ function matchesAllPieces(haystack: string, pieces: readonly string[]): boolean 
   return true;
 }
 
+function isNarrowingExtension(previous: readonly string[], next: readonly string[]): boolean {
+  for (const oldPiece of previous) {
+    if (!next.some((newPiece) => isSubsequence(newPiece, oldPiece))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Caches workspace candidate indices that passed the subsequence pre-filter for
+ * the previous query so incremental typing only scans a shrinking subset.
+ */
+export class QuickFileNarrowing {
+  private workspace: readonly Candidate[] | null = null;
+  private pieces: readonly string[] = [];
+  private hits: number[] = [];
+
+  reset() {
+    this.workspace = null;
+    this.pieces = [];
+    this.hits = [];
+  }
+
+  candidatesFor(
+    workspace: readonly Candidate[],
+    nextPieces: readonly string[],
+  ): readonly number[] | null {
+    if (
+      this.workspace !== workspace ||
+      !this.pieces.length ||
+      !isNarrowingExtension(this.pieces, nextPieces)
+    ) {
+      return null;
+    }
+    return this.hits;
+  }
+
+  record(workspace: readonly Candidate[], pieces: readonly string[], hits: number[]) {
+    this.workspace = workspace;
+    this.pieces = pieces;
+    this.hits = hits;
+  }
+}
+
 function insertRanked(
   best: RankedCandidate[],
   file: Candidate,
@@ -178,10 +223,40 @@ function insertRanked(
   }
 }
 
+function scanWorkspace(
+  workspace: readonly Candidate[],
+  subset: readonly number[] | null,
+  pieces: readonly string[],
+  opened: ReadonlySet<string>,
+  nextHits: number[] | null,
+  onMatch: (file: Candidate) => void,
+) {
+  const visit = (index: number) => {
+    const file = workspace[index];
+    if (!matchesAllPieces(file.haystack, pieces)) {
+      return;
+    }
+    nextHits?.push(index);
+    if (!opened.has(file.key)) {
+      onMatch(file);
+    }
+  };
+  if (subset) {
+    for (const index of subset) {
+      visit(index);
+    }
+    return;
+  }
+  for (let index = 0; index < workspace.length; index++) {
+    visit(index);
+  }
+}
+
 export function searchQuickFiles(
   workspace: Candidate[],
   open: Candidate[],
   query: string,
+  narrowing?: QuickFileNarrowing,
 ): QuickFile[] {
   const prepared = prepareQuery(query);
   const opened = new Set(open.map((file) => file.key));
@@ -196,23 +271,24 @@ export function searchQuickFiles(
   const cache: FuzzyScorerCache = Object.create(null);
   const best: RankedCandidate[] = [];
 
-  function consider(file: Candidate) {
-    if (!matchesAllPieces(file.haystack, pieces)) {
-      return;
-    }
+  const scoreMatched = (file: Candidate) => {
     const itemScore = scoreItemFuzzy(file, prepared, true, accessor, cache);
     if (itemScore.score) {
       insertRanked(best, file, itemScore, prepared, cache);
     }
-  }
+  };
 
   for (const file of open) {
-    consider(file);
-  }
-  for (const file of workspace) {
-    if (!opened.has(file.key)) {
-      consider(file);
+    if (matchesAllPieces(file.haystack, pieces)) {
+      scoreMatched(file);
     }
+  }
+
+  const subset = narrowing?.candidatesFor(workspace, pieces) ?? null;
+  const nextHits = narrowing ? ([] as number[]) : null;
+  scanWorkspace(workspace, subset, pieces, opened, nextHits, scoreMatched);
+  if (narrowing && nextHits) {
+    narrowing.record(workspace, pieces, nextHits);
   }
 
   return best.map(({ file, score }) => ({

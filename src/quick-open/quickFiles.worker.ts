@@ -1,5 +1,6 @@
 import {
   prepareQuickFiles,
+  QuickFileNarrowing,
   searchQuickFiles,
   type FileSearchMessage,
   type FileSearchReply,
@@ -8,6 +9,7 @@ import { filterQuickFiles } from "../utils/quickFileFilters";
 
 let workspace: ReturnType<typeof prepareQuickFiles> = [];
 let open: ReturnType<typeof prepareQuickFiles> = [];
+const narrowing = new QuickFileNarrowing();
 self.onmessage = ({ data }: MessageEvent<FileSearchMessage>) => {
   if (data.kind === "workspace") {
     const root = data.root?.replace(/[\\/]$/, "");
@@ -19,6 +21,7 @@ self.onmessage = ({ data }: MessageEvent<FileSearchMessage>) => {
         : [],
       data.root,
     );
+    narrowing.reset();
   } else if (data.kind === "open") {
     open = prepareQuickFiles(
       filterQuickFiles(data.paths, data.excludes ?? {}, false, data.root),
@@ -28,7 +31,7 @@ self.onmessage = ({ data }: MessageEvent<FileSearchMessage>) => {
     self.postMessage({
       id: data.id,
       version: data.version,
-      files: searchQuickFiles(workspace, open, data.query),
+      files: searchQuickFiles(workspace, open, data.query, narrowing),
     } satisfies FileSearchReply);
   }
 };

@@ -271,7 +271,11 @@ pub async fn move_files(
     crate::state::blocking(window, move |window, state| {
         let _disk = state.disk_lock.write_recover();
         let root = workspace(&state, window.label(), &expected_root)?;
-        Ok(apply(plan(&root, &sources, Path::new(&target_directory))?))
+        let report = apply(plan(&root, &sources, Path::new(&target_directory))?);
+        if !report.moved.is_empty() {
+            state.invalidate_quick_files(window.label());
+        }
+        Ok(report)
     })
     .await
 }

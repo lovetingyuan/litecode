@@ -747,7 +747,11 @@ pub async fn save_document(
         };
         #[cfg(not(windows))]
         let _ = elevate;
+        let created_new_file = revision.is_none();
         let revision = saved?;
+        if created_new_file {
+            state.mark_quick_files_dirty(window.label(), &path);
+        }
         if matches!(
             path.file_name().and_then(|s| s.to_str()),
             Some("settings.json" | "keybindings.json")
@@ -815,28 +819,33 @@ pub async fn file_operation(
 ) -> Result<Option<String>> {
     crate::state::blocking(window, move |window, state| {
         if operation.kind == "delete" {
-            return crate::file_delete::recycle(state, window.label(), &operation.path, |source| {
-                trash::delete(source).map_err(|error| {
-                    let (code, reason) = match error {
-                        trash::Error::Os { code, description } => {
-                            // A watched child directory can surface as access denied on Windows.
-                            let retryable =
-                                cfg!(windows) && matches!(code as u32, 0x80270021 | 0x80270027);
-                            (
-                                if retryable {
-                                    "recycleSourceBusy"
-                                } else {
-                                    "recycle"
-                                },
-                                description,
-                            )
-                        }
-                        error => ("recycle", error.to_string()),
-                    };
-                    AppError::new(code, format!("Could not move to Recycle Bin. {reason}"))
+            let result =
+                crate::file_delete::recycle(state, window.label(), &operation.path, |source| {
+                    trash::delete(source).map_err(|error| {
+                        let (code, reason) = match error {
+                            trash::Error::Os { code, description } => {
+                                // A watched child directory can surface as access denied on Windows.
+                                let retryable = cfg!(windows)
+                                    && matches!(code as u32, 0x80270021 | 0x80270027);
+                                (
+                                    if retryable {
+                                        "recycleSourceBusy"
+                                    } else {
+                                        "recycle"
+                                    },
+                                    description,
+                                )
+                            }
+                            error => ("recycle", error.to_string()),
+                        };
+                        AppError::new(code, format!("Could not move to Recycle Bin. {reason}"))
+                    })
                 })
-            })
-            .map(|_| None);
+                .map(|_| None);
+            if result.is_ok() {
+                state.mark_quick_files_dirty(window.label(), Path::new(&operation.path));
+            }
+            return result;
         }
         let _disk = state.disk_lock.write_recover();
         if operation.kind == "rename" {
@@ -845,6 +854,8 @@ pub async fn file_operation(
                 .as_deref()
                 .ok_or_else(|| AppError::new("path", "Missing destination"))?;
             crate::file_moves::rename_checked(state, window.label(), &operation.path, destination)?;
+            state.mark_quick_files_dirty(window.label(), Path::new(&operation.path));
+            state.mark_quick_files_dirty(window.label(), Path::new(destination));
             return Ok(None);
         }
         let source = state.authorize(window.label(), &operation.path)?;
@@ -865,9 +876,13 @@ pub async fn file_operation(
                 fs::OpenOptions::new()
                     .write(true)
                     .create_new(true)
-                    .open(source)?;
+                    .open(&source)?;
+                state.mark_quick_files_dirty(window.label(), &source);
             }
-            "newFolder" => fs::create_dir(source)?,
+            "newFolder" => {
+                fs::create_dir(&source)?;
+                state.mark_quick_files_dirty(window.label(), &source);
+            }
             "copy" => {
                 let destination = operation
                     .destination
@@ -884,6 +899,7 @@ pub async fn file_operation(
                     Path::new(&operation.path),
                     &parent.join(name),
                 )?;
+                state.mark_quick_files_dirty(window.label(), &destination);
                 return Ok(Some(crate::file_moves::visible(&destination)));
             }
             _ => return Err(AppError::new("operation", "Unsupported file operation")),

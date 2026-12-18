@@ -41,13 +41,23 @@ struct Pcre2Matcher {
 }
 
 impl Pcre2Matcher {
+    const MAX_JIT_STACK_BYTES: usize = 1024 * 1024;
+    // PCRE2 error codes for catastrophic backtracking / recursion limits.
+    const PCRE2_ERROR_MATCHLIMIT: i32 = -47;
+    const PCRE2_ERROR_DEPTHLIMIT: i32 = -53;
+
     fn build(pattern: &str, case_sensitive: bool, jit: bool) -> Result<pcre2::bytes::Regex> {
-        pcre2::bytes::RegexBuilder::new()
+        let mut builder = pcre2::bytes::RegexBuilder::new();
+        builder
             .utf(true)
             .ucp(true)
             .multi_line(true)
             .caseless(!case_sensitive)
-            .jit_if_available(jit)
+            .jit_if_available(jit);
+        if jit {
+            builder.max_jit_stack_size(Some(Self::MAX_JIT_STACK_BYTES));
+        }
+        builder
             .build(pattern)
             .map_err(|e| AppError::new("regex", e.to_string()))
     }
@@ -69,6 +79,14 @@ impl Pcre2Matcher {
     ) -> Result<ControlFlow<()>> {
         match self.run_iter(&self.regex, text, &mut f) {
             Ok(flow) => Ok(flow),
+            Err(error)
+                if matches!(
+                    error.code(),
+                    Self::PCRE2_ERROR_MATCHLIMIT | Self::PCRE2_ERROR_DEPTHLIMIT
+                ) =>
+            {
+                Err(AppError::new("regex", error.to_string()))
+            }
             // JIT has a bounded stack; fall back to the interpreter so valid
             // patterns never fail differently from replacement planning.
             Err(_) => {

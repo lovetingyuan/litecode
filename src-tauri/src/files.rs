@@ -1,8 +1,17 @@
 use crate::error::{AppError, Result};
 use encoding_rs::{GBK, UTF_16BE, UTF_16LE};
+use memchr::{memchr, memmem};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{fs, io::Write, path::Path};
+use std::{
+    borrow::Cow,
+    collections::HashMap,
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    sync::{Mutex, OnceLock},
+    time::SystemTime,
+};
 
 #[cfg(windows)]
 mod save_diagnostics;
@@ -15,6 +24,73 @@ pub(crate) use windows_write::is_wsl_path;
 
 pub const LARGE_FILE: u64 = 20 * 1024 * 1024;
 pub const MAX_FILE: u64 = 100 * 1024 * 1024;
+/// Minimum file size for using `(len, modified)` stamp caching to skip redundant
+/// full-file disk reads and SHA-256 re-hashing on save. Small files always verify
+/// by reading content directly so rapid same-millisecond rewrites cannot collide.
+const STAMP_CACHE_MIN_BYTES: u64 = 256 * 1024;
+const MAX_REVISION_CACHE: usize = 512;
+
+struct FileStamp {
+    len: u64,
+    modified: SystemTime,
+    revision: String,
+}
+
+fn revision_cache() -> &'static Mutex<HashMap<PathBuf, FileStamp>> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, FileStamp>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn cache_key(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn file_stamp(path: &Path) -> Option<(u64, SystemTime)> {
+    let meta = fs::metadata(path).ok()?;
+    Some((meta.len(), meta.modified().ok()?))
+}
+
+fn remember_revision(path: &Path, len: u64, modified: SystemTime, revision: &str) {
+    if len < STAMP_CACHE_MIN_BYTES {
+        return;
+    }
+    let mut cache = revision_cache()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if cache.len() >= MAX_REVISION_CACHE {
+        cache.clear();
+    }
+    cache.insert(
+        cache_key(path),
+        FileStamp {
+            len,
+            modified,
+            revision: revision.to_owned(),
+        },
+    );
+}
+
+fn invalidate_revision(path: &Path) {
+    let mut cache = revision_cache()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    cache.remove(&cache_key(path));
+}
+
+fn matches_cached_revision(path: &Path, expected: &str) -> bool {
+    let Some((len, modified)) = file_stamp(path) else {
+        return false;
+    };
+    if len < STAMP_CACHE_MIN_BYTES {
+        return false;
+    }
+    let cache = revision_cache()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    cache
+        .get(&cache_key(path))
+        .is_some_and(|stamp| stamp.len == len && stamp.modified == modified && stamp.revision == expected)
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -60,7 +136,7 @@ pub fn decode(bytes: &[u8], preferred: Option<&str>) -> Result<(String, String)>
             "Invalid byte sequence for the selected encoding; file was not changed.",
         ));
     }
-    if text.contains('\0') {
+    if memchr(0, text.as_bytes()).is_some() {
         return Err(AppError::new(
             "binary",
             "Binary files cannot be opened as text.",
@@ -69,20 +145,57 @@ pub fn decode(bytes: &[u8], preferred: Option<&str>) -> Result<(String, String)>
     Ok((text, encoding.into()))
 }
 
-pub fn encode(text: &str, encoding: &str) -> Result<Vec<u8>> {
+fn decode_owned(bytes: Vec<u8>, preferred: Option<&str>) -> Result<(String, String)> {
+    // Fast zero-copy path for plain UTF-8 without BOM (the vast majority of text files).
+    if preferred != Some("utf16le")
+        && preferred != Some("utf16be")
+        && preferred != Some("gbk")
+        && !bytes.starts_with(&[0xff, 0xfe])
+        && !bytes.starts_with(&[0xfe, 0xff])
+        && !bytes.starts_with(&[0xef, 0xbb, 0xbf])
+    {
+        if memchr(0, &bytes).is_some() {
+            return Err(AppError::new(
+                "binary",
+                "Binary files cannot be opened as text.",
+            ));
+        }
+        let text = String::from_utf8(bytes).map_err(|_| {
+            AppError::new(
+                "encoding",
+                "This file is not valid UTF-8. Reopen with GBK or UTF-16 encoding.",
+            )
+        })?;
+        return Ok((text, "utf8".into()));
+    }
+    decode(&bytes, preferred)
+}
+
+fn encode_cow<'a>(text: &'a str, encoding: &str) -> Result<Cow<'a, [u8]>> {
     Ok(match encoding {
-        "utf8" => text.as_bytes().to_vec(),
-        "utf8bom" => [vec![0xef, 0xbb, 0xbf], text.as_bytes().to_vec()].concat(),
-        "utf16le" => [
-            vec![0xff, 0xfe],
-            text.encode_utf16().flat_map(u16::to_le_bytes).collect(),
-        ]
-        .concat(),
-        "utf16be" => [
-            vec![0xfe, 0xff],
-            text.encode_utf16().flat_map(u16::to_be_bytes).collect(),
-        ]
-        .concat(),
+        "utf8" => Cow::Borrowed(text.as_bytes()),
+        "utf8bom" => {
+            let mut out = Vec::with_capacity(3 + text.len());
+            out.extend_from_slice(&[0xef, 0xbb, 0xbf]);
+            out.extend_from_slice(text.as_bytes());
+            Cow::Owned(out)
+        }
+        "utf16le" => {
+            let mut out = Vec::with_capacity(2 + text.len().saturating_mul(2));
+            out.extend_from_slice(&[0xff, 0xfe]);
+            for unit in text.encode_utf16() {
+                out.extend_from_slice(&unit.to_le_bytes());
+            }
+            Cow::Owned(out)
+        }
+        "utf16be" => {
+            let mut out = Vec::with_capacity(2 + text.len().saturating_mul(2));
+            out.extend_from_slice(&[0xfe, 0xff]);
+            for unit in text.encode_utf16() {
+                out.extend_from_slice(&unit.to_be_bytes());
+            }
+            Cow::Owned(out)
+        }
         "gbk" => {
             let (bytes, _, errors) = GBK.encode(text);
             if errors {
@@ -91,14 +204,19 @@ pub fn encode(text: &str, encoding: &str) -> Result<Vec<u8>> {
                     "This text contains characters that GBK cannot represent. Save as UTF-8.",
                 ));
             }
-            bytes.into_owned()
+            bytes
         }
         _ => return Err(AppError::new("encoding", "Unsupported encoding")),
     })
 }
 
+pub fn encode(text: &str, encoding: &str) -> Result<Vec<u8>> {
+    Ok(encode_cow(text, encoding)?.into_owned())
+}
+
 pub fn read(path: &Path, force: bool, encoding: Option<&str>) -> Result<DiskDocument> {
-    let size = fs::metadata(path)?.len();
+    let meta = fs::metadata(path)?;
+    let size = meta.len();
     if size > MAX_FILE {
         return Err(AppError::new(
             "fileTooLarge",
@@ -118,12 +236,23 @@ pub fn read(path: &Path, force: bool, encoding: Option<&str>) -> Result<DiskDocu
     let bytes = windows_write::read_bytes(path, false)?;
     #[cfg(not(windows))]
     let bytes = fs::read(path)?;
-    let (text, encoding) = decode(&bytes, encoding)?;
-    let eol = if text.contains("\r\n") { "CRLF" } else { "LF" }.into();
+    let revision = hash(&bytes);
+    if let Ok(modified) = meta.modified()
+        && bytes.len() as u64 == size
+    {
+        remember_revision(path, size, modified, &revision);
+    }
+    let (text, encoding) = decode_owned(bytes, encoding)?;
+    let eol = if memmem::find(text.as_bytes(), b"\r\n").is_some() {
+        "CRLF"
+    } else {
+        "LF"
+    }
+    .into();
     Ok(DiskDocument {
         path: path.to_string_lossy().into(),
         text,
-        revision: hash(&bytes),
+        revision,
         encoding,
         eol,
     })
@@ -202,6 +331,12 @@ fn check_disk_revision(
     expected: Option<&str>,
     allow_backup_privilege: bool,
 ) -> Result<Option<Vec<u8>>> {
+    if let Some(expected_revision) = expected
+        && !allow_backup_privilege
+        && matches_cached_revision(path, expected_revision)
+    {
+        return Ok(None);
+    }
     #[cfg(windows)]
     let current = windows_write::read_bytes(path, allow_backup_privilege);
     #[cfg(not(windows))]
@@ -224,9 +359,14 @@ fn check_disk_revision(
 
 pub fn save(path: &Path, text: &str, encoding: &str, expected: Option<&str>) -> Result<String> {
     let original = check_disk_revision(path, expected, false)?;
-    let bytes = encode(text, encoding)?;
+    let bytes = encode_cow(text, encoding)?;
+    invalidate_revision(path);
     atomic_write_with_original(path, &bytes, original.as_deref())?;
-    Ok(hash(&bytes))
+    let next = hash(&bytes);
+    if let Some((len, modified)) = file_stamp(path) {
+        remember_revision(path, len, modified, &next);
+    }
+    Ok(next)
 }
 
 #[cfg(windows)]
@@ -237,9 +377,14 @@ pub fn save_elevated(
     expected: Option<&str>,
 ) -> Result<String> {
     let original = check_disk_revision(path, expected, true)?;
-    let bytes = encode(text, encoding)?;
+    let bytes = encode_cow(text, encoding)?;
+    invalidate_revision(path);
     windows_write::write_elevated(path, &bytes, original.as_deref())?;
-    Ok(hash(&bytes))
+    let next = hash(&bytes);
+    if let Some((len, modified)) = file_stamp(path) {
+        remember_revision(path, len, modified, &next);
+    }
+    Ok(next)
 }
 
 #[cfg(test)]
@@ -435,5 +580,30 @@ mod tests {
         );
         assert_eq!(fs::read_to_string(&p).unwrap(), "external");
         assert!(save(&p, "oops", "utf8", None).is_err());
+    }
+
+    #[test]
+    fn large_file_revision_cache_saves_and_detects_external_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("large.txt");
+        let initial = "a".repeat(300 * 1024);
+        fs::write(&path, &initial).unwrap();
+
+        let doc = read(&path, false, None).unwrap();
+        assert_eq!(doc.encoding, "utf8");
+        assert_eq!(doc.text.len(), initial.len());
+
+        let updated = format!("{initial}\nappended");
+        let next_rev = save(&path, &updated, "utf8", Some(&doc.revision)).unwrap();
+        assert_eq!(next_rev, hash(updated.as_bytes()));
+
+        // External write changes file length; saving with the cached revision must fail.
+        fs::write(&path, format!("{updated}!")).unwrap();
+        assert_eq!(
+            save(&path, "stale", "utf8", Some(&next_rev))
+                .unwrap_err()
+                .code,
+            "conflict"
+        );
     }
 }

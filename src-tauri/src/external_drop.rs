@@ -356,6 +356,7 @@ pub async fn copy_external_item(
             ));
         }
         commit_copy(source, &dest, expected_target.as_deref(), replace)?;
+        state.mark_quick_files_dirty(&label, &dest);
         Ok(FileMove {
             from: visible(source),
             to: visible(&dest),
