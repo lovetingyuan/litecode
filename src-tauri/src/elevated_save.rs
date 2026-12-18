@@ -106,7 +106,17 @@ fn check_size(length: u64) -> Result<usize> {
     Ok(length as usize)
 }
 
-pub fn save(path: &Path, text: &str, encoding: &str, revision: Option<&str>) -> Result<String> {
+pub fn is_elevated() -> bool {
+    native::is_elevated().unwrap_or(false)
+}
+
+pub fn save(
+    path: &Path,
+    text: &str,
+    encoding: &str,
+    revision: Option<&str>,
+    owner_hwnd: Option<isize>,
+) -> Result<String> {
     check_size(text.len() as u64)?;
     let request = Request {
         path: path.to_owned(),
@@ -119,7 +129,7 @@ pub fn save(path: &Path, text: &str, encoding: &str, revision: Option<&str>) -> 
         let nonce = native::nonce()?;
         // Bind before displaying UAC; the elevated client must never create a server.
         let mut pipe = native::server(&pipe_name(parent, &nonce))?;
-        let process = native::launch(parent, &nonce)?;
+        let process = native::launch(parent, &nonce, owner_hwnd)?;
         let connected = timeout(CONNECT_TIMEOUT, async {
             tokio::select! {
                 result = pipe.connect() => result.map_err(AppError::from),
@@ -199,15 +209,18 @@ async fn helper(parent: u32, nonce: &str) -> Result<()> {
     })
     .await
     .map_err(communication)??;
-    // Share all encoding, conflict, atomic replacement and ACL handling with
-    // ordinary saves. Never relax permissions or take ownership to force a write.
+    // Share encoding and conflict verification with ordinary saves, and write existing
+    // files in place so system files keep their owner, DACL, attributes, and hard links.
+    // Never change file ownership or relax ACLs; fall back to SeRestorePrivilege only if needed.
     check_request(&request)?;
-    let result = files::save(
-        &request.path,
-        &text,
-        &request.encoding,
-        request.revision.as_deref(),
-    );
+    let result = files::retry_sharing(|| {
+        files::save_elevated(
+            &request.path,
+            &text,
+            &request.encoding,
+            request.revision.as_deref(),
+        )
+    });
     timeout(CONNECT_TIMEOUT, async {
         write_frame(&mut pipe, &result).await?;
         pipe.read_u8().await?;

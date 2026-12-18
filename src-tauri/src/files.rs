@@ -7,7 +7,11 @@ use std::{fs, io::Write, path::Path};
 #[cfg(windows)]
 mod save_diagnostics;
 #[cfg(windows)]
-pub(crate) use save_diagnostics::retry as retry_save;
+mod windows_write;
+#[cfg(windows)]
+pub(crate) use save_diagnostics::{retry as retry_save, retry_sharing};
+#[cfg(windows)]
+pub(crate) use windows_write::is_wsl_path;
 
 pub const LARGE_FILE: u64 = 20 * 1024 * 1024;
 pub const MAX_FILE: u64 = 100 * 1024 * 1024;
@@ -110,6 +114,9 @@ pub fn read(path: &Path, force: bool, encoding: Option<&str>) -> Result<DiskDocu
             ),
         ));
     }
+    #[cfg(windows)]
+    let bytes = windows_write::read_bytes(path, false)?;
+    #[cfg(not(windows))]
     let bytes = fs::read(path)?;
     let (text, encoding) = decode(&bytes, encoding)?;
     let eol = if text.contains("\r\n") { "CRLF" } else { "LF" }.into();
@@ -123,195 +130,115 @@ pub fn read(path: &Path, force: bool, encoding: Option<&str>) -> Result<DiskDocu
 }
 
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
+    atomic_write_with_original(path, bytes, None)
+}
+
+fn atomic_write_with_original(path: &Path, bytes: &[u8], original: Option<&[u8]>) -> Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| AppError::new("path", "Path has no parent"))?;
-    fs::create_dir_all(parent).map_err(AppError::io_at("create_parent_directory"))?;
-    #[cfg(windows)]
-    let (mut temp, replacing) = windows_atomic::prepare(path, parent)?;
-    #[cfg(not(windows))]
-    let mut temp = {
-        let temp = tempfile::NamedTempFile::new_in(parent)?;
-        match fs::metadata(path) {
-            Ok(meta) => temp.as_file().set_permissions(meta.permissions())?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
-            Err(error) => return Err(error.into()),
-        }
-        temp
-    };
-    temp.write_all(bytes)
-        .map_err(AppError::io_at("write_temporary_file"))?;
-    temp.as_file()
-        .sync_all()
-        .map_err(AppError::io_at("sync_temporary_file"))?;
-    #[cfg(windows)]
-    if replacing {
-        let temp = temp.into_temp_path();
-        windows_atomic::replace(path, &temp)?;
-        return Ok(());
+    if !parent.is_dir() {
+        fs::create_dir_all(parent).map_err(AppError::io_at("create_parent_directory"))?;
     }
     #[cfg(windows)]
-    temp.persist_noclobber(path)
-        .map_err(|e| AppError::io_at("commit_new_file")(e.error))?;
-    #[cfg(not(windows))]
-    temp.persist(path).map_err(|e| AppError::from(e.error))?;
-    Ok(())
-}
-
-#[cfg(windows)]
-mod windows_atomic {
-    use crate::error::{AppError, Result, windows_io};
-    use std::{
-        fs::File,
-        io,
-        os::windows::{ffi::OsStrExt, io::FromRawHandle},
-        path::Path,
-    };
-    use windows::{
-        Win32::{
-            Security::{
-                DACL_SECURITY_INFORMATION, GROUP_SECURITY_INFORMATION, GetFileSecurityW,
-                OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SE_DACL_PROTECTED,
-                SECURITY_ATTRIBUTES, SetSecurityDescriptorControl,
-            },
-            Storage::FileSystem::{
-                CREATE_NEW, CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_DELETE, FILE_SHARE_READ,
-                FILE_SHARE_WRITE, REPLACE_FILE_FLAGS, ReplaceFileW,
-            },
-        },
-        core::PCWSTR,
-    };
-
-    fn wide(path: &Path) -> Vec<u16> {
-        path.as_os_str().encode_wide().chain(Some(0)).collect()
-    }
-
-    pub(super) fn prepare(path: &Path, parent: &Path) -> Result<(tempfile::NamedTempFile, bool)> {
-        let create_temp_error = AppError::io_at("create_temporary_file");
-        match std::fs::metadata(path) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                let temp = tempfile::NamedTempFile::new_in(parent).map_err(create_temp_error)?;
-                return Ok((temp, false));
-            }
+    {
+        let exists = match fs::metadata(path) {
+            Ok(_) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
             Err(error) => return Err(AppError::io_at("inspect_destination")(error)),
-            Ok(_) => (),
-        }
-        let name = wide(path);
-        let info =
-            DACL_SECURITY_INFORMATION | OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION;
-        let mut needed = 0;
-        let _ = unsafe { GetFileSecurityW(PCWSTR(name.as_ptr()), info.0, None, 0, &mut needed) };
-        if needed == 0 {
-            return Err(AppError::io_at("read_destination_security")(
-                io::Error::last_os_error(),
-            ));
-        }
-        let mut storage = vec![0u32; (needed as usize).div_ceil(4)];
-        let descriptor = PSECURITY_DESCRIPTOR(storage.as_mut_ptr().cast());
-        unsafe {
-            GetFileSecurityW(
-                PCWSTR(name.as_ptr()),
-                info.0,
-                Some(descriptor),
-                needed,
-                &mut needed,
-            )
-            .ok()
-            .map_err(|error| AppError::io_at("read_destination_security")(windows_io(error)))?;
-            // Do not inherit extra access from the temporary file's parent directory.
-            SetSecurityDescriptorControl(descriptor, SE_DACL_PROTECTED, SE_DACL_PROTECTED)
-                .map_err(|error| AppError::io_at("protect_temporary_file")(windows_io(error)))?;
-        }
-        let attributes = SECURITY_ATTRIBUTES {
-            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
-            lpSecurityDescriptor: descriptor.0,
-            bInheritHandle: false.into(),
         };
-        let temp = tempfile::Builder::new()
-            .make_in(parent, |path| {
-                let name = wide(path);
-                let handle = unsafe {
-                    CreateFileW(
-                        PCWSTR(name.as_ptr()),
-                        0xC0000000,
-                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                        Some(&attributes),
-                        CREATE_NEW,
-                        FILE_ATTRIBUTE_NORMAL,
-                        None,
-                    )
-                }
-                .map_err(windows_io)?;
-                Ok(unsafe { File::from_raw_handle(handle.0) })
-            })
-            .map_err(create_temp_error)?;
-        Ok((temp, true))
-    }
-
-    pub(super) fn replace(path: &Path, temp: &Path) -> Result<()> {
-        let backup_dir = tempfile::Builder::new()
-            .prefix(".litecode-save-")
-            .tempdir_in(path.parent().unwrap())
-            .map_err(AppError::io_at("create_backup_directory"))?;
-        let backup_path = backup_dir.path().join("original");
-        let backup = wide(&backup_path);
-        let destination = wide(path);
-        let temp = wide(temp);
-        // ReplaceFile preserves the original DACL and other file metadata; fail closed on ACL errors.
-        let result = unsafe {
-            ReplaceFileW(
-                PCWSTR(destination.as_ptr()),
-                PCWSTR(temp.as_ptr()),
-                PCWSTR(backup.as_ptr()),
-                REPLACE_FILE_FLAGS(0),
-                None,
-                None,
-            )
+        // WSL files lose Linux permissions and ownership across Windows rename/replace.
+        if exists && windows_write::is_wsl_path(path) {
+            return windows_write::write_in_place(path, bytes, original, false);
         }
-        .map_err(windows_io);
-        if let Err(error) = result {
-            let error = AppError::io_at("replace_file")(error);
-            // Some ReplaceFile failures leave the original under the backup name.
-            if backup_path.try_exists().unwrap_or(true) {
-                if !path.try_exists().unwrap_or(true)
-                    && crate::file_moves::rename_no_replace(&backup_path, path).is_ok()
-                {
-                    return Err(error);
-                }
-                let preserved = backup_dir.keep().join("original");
-                let mut preserved_error = AppError::new(
-                    "io",
-                    format!(
-                        "{}; original preserved in {}",
-                        error.message,
-                        preserved.display()
-                    ),
-                );
-                preserved_error.io_stage = Some("preserve_original_after_replace");
-                return Err(preserved_error);
+        let atomic_result = (|| -> Result<()> {
+            let (mut temp, replacing) = windows_write::prepare(path, parent)?;
+            temp.write_all(bytes)
+                .map_err(AppError::io_at("write_temporary_file"))?;
+            temp.as_file()
+                .sync_all()
+                .map_err(AppError::io_at("sync_temporary_file"))?;
+            if replacing {
+                let temp = temp.into_temp_path();
+                windows_write::replace(path, &temp)?;
+                return Ok(());
             }
-            return Err(error);
+            temp.persist_noclobber(path)
+                .map_err(|e| AppError::io_at("commit_new_file")(e.error))?;
+            Ok(())
+        })();
+        match atomic_result {
+            Ok(()) => Ok(()),
+            Err(error) if exists && windows_write::should_fallback_in_place(&error) => {
+                windows_write::write_in_place(path, bytes, original, false)
+            }
+            Err(error) => Err(error),
         }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = original;
+        let mut temp = {
+            let temp = tempfile::NamedTempFile::new_in(parent)?;
+            match fs::metadata(path) {
+                Ok(meta) => temp.as_file().set_permissions(meta.permissions())?,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+                Err(error) => return Err(error.into()),
+            }
+            temp
+        };
+        temp.write_all(bytes)
+            .map_err(AppError::io_at("write_temporary_file"))?;
+        temp.as_file()
+            .sync_all()
+            .map_err(AppError::io_at("sync_temporary_file"))?;
+        temp.persist(path).map_err(|e| AppError::from(e.error))?;
         Ok(())
     }
 }
 
-pub fn save(path: &Path, text: &str, encoding: &str, expected: Option<&str>) -> Result<String> {
-    match (fs::read(path), expected) {
-        (Ok(bytes), Some(revision)) if hash(&bytes) == revision => (),
-        (Err(e), None) if e.kind() == std::io::ErrorKind::NotFound => (),
+fn check_disk_revision(
+    path: &Path,
+    expected: Option<&str>,
+    allow_backup_privilege: bool,
+) -> Result<Option<Vec<u8>>> {
+    #[cfg(windows)]
+    let current = windows_write::read_bytes(path, allow_backup_privilege);
+    #[cfg(not(windows))]
+    let current = {
+        let _ = allow_backup_privilege;
+        fs::read(path)
+    };
+    match (current, expected) {
+        (Ok(bytes), Some(revision)) if hash(&bytes) == revision => Ok(Some(bytes)),
+        (Err(e), None) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         (Err(e), _) if e.kind() != std::io::ErrorKind::NotFound => {
-            return Err(AppError::io_at("read_original")(e));
+            Err(AppError::io_at("read_original")(e))
         }
-        _ => {
-            return Err(AppError::new(
-                "conflict",
-                "The file changed on disk. Compare or reload it before saving.",
-            ));
-        }
+        _ => Err(AppError::new(
+            "conflict",
+            "The file changed on disk. Compare or reload it before saving.",
+        )),
     }
+}
+
+pub fn save(path: &Path, text: &str, encoding: &str, expected: Option<&str>) -> Result<String> {
+    let original = check_disk_revision(path, expected, false)?;
     let bytes = encode(text, encoding)?;
-    atomic_write(path, &bytes)?;
+    atomic_write_with_original(path, &bytes, original.as_deref())?;
+    Ok(hash(&bytes))
+}
+
+#[cfg(windows)]
+pub fn save_elevated(
+    path: &Path,
+    text: &str,
+    encoding: &str,
+    expected: Option<&str>,
+) -> Result<String> {
+    let original = check_disk_revision(path, expected, true)?;
+    let bytes = encode(text, encoding)?;
+    windows_write::write_elevated(path, &bytes, original.as_deref())?;
     Ok(hash(&bytes))
 }
 
@@ -347,7 +274,7 @@ mod tests {
             &path,
             "$a = [System.IO.File]::GetAccessControl($p); $a.SetAccessRuleProtection($true, $false); $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User; $rule = [System.Security.AccessControl.FileSystemAccessRule]::new($sid, 'FullControl', 'Allow'); $a.AddAccessRule($rule); [System.IO.File]::SetAccessControl($p, $a)",
         );
-        let (temp, replacing) = windows_atomic::prepare(&path, dir.path()).unwrap();
+        let (temp, replacing) = windows_write::prepare(&path, dir.path()).unwrap();
         assert!(replacing);
         assert_eq!(temp.as_file().metadata().unwrap().len(), 0);
         assert_eq!(
@@ -374,6 +301,108 @@ mod tests {
         drop(held);
         assert_eq!(fs::read(&path).unwrap(), b"updated");
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn saves_readonly_hidden_files_and_falls_back_on_restricted_parent_or_file_acl() {
+        use std::os::windows::{ffi::OsStrExt, process::CommandExt};
+        use windows::{
+            Win32::Storage::FileSystem::{
+                FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_READONLY, FILE_FLAGS_AND_ATTRIBUTES,
+                GetFileAttributesW, SetFileAttributesW,
+            },
+            core::PCWSTR,
+        };
+
+        fn run_ps(path: &Path, script: &str) {
+            let full = format!("$ErrorActionPreference = 'Stop'; $p = $env:LITECODE_PERM_TEST_PATH; {script}");
+            let result = std::process::Command::new("powershell.exe")
+                .args(["-NoProfile", "-NonInteractive", "-Command", &full])
+                .env("LITECODE_PERM_TEST_PATH", path)
+                .creation_flags(0x0800_0000)
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+        }
+
+        struct ResetAcl<'a>(&'a Path);
+        impl Drop for ResetAcl<'_> {
+            fn drop(&mut self) {
+                let _ = std::process::Command::new("icacls.exe")
+                    .arg(self.0)
+                    .args(["/reset", "/T", "/C", "/Q"])
+                    .creation_flags(0x0800_0000)
+                    .output();
+            }
+        }
+
+        // 1. Read-only + Hidden file: saves without elevation and preserves HIDDEN attribute.
+        let dir = tempfile::tempdir().unwrap();
+        let ro_path = dir.path().join("readonly-hidden.txt");
+        let rev = save(&ro_path, "initial", "utf8", None).unwrap();
+        let wide: Vec<u16> = ro_path.as_os_str().encode_wide().chain(Some(0)).collect();
+        unsafe {
+            SetFileAttributesW(
+                PCWSTR(wide.as_ptr()),
+                FILE_FLAGS_AND_ATTRIBUTES(FILE_ATTRIBUTE_READONLY.0 | FILE_ATTRIBUTE_HIDDEN.0),
+            )
+            .unwrap();
+        }
+        let rev2 = save(&ro_path, "updated", "utf8", Some(&rev)).unwrap();
+        assert_eq!(rev2, hash(b"updated"));
+        assert_eq!(fs::read_to_string(&ro_path).unwrap(), "updated");
+        let attrs = unsafe { GetFileAttributesW(PCWSTR(wide.as_ptr())) };
+        assert_eq!(attrs & FILE_ATTRIBUTE_READONLY.0, 0);
+        assert_ne!(attrs & FILE_ATTRIBUTE_HIDDEN.0, 0);
+
+        // 2. Parent directory denies creating temp files, while the target file is writable.
+        let ro_dir = dir.path().join("locked-parent");
+        fs::create_dir(&ro_dir).unwrap();
+        let _reset_dir = ResetAcl(&ro_dir);
+        let child = ro_dir.join("editable.txt");
+        let child_rev = save(&child, "before", "utf8", None).unwrap();
+        let link = dir.path().join("editable-hardlink.txt");
+        fs::hard_link(&child, &link).unwrap();
+        run_ps(
+            &child,
+            "$a = Get-Acl -LiteralPath $p; $a.SetAccessRuleProtection($true, $false); $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User; $a.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($sid, 'Modify', 'Allow')); Set-Acl -LiteralPath $p -AclObject $a",
+        );
+        run_ps(
+            &ro_dir,
+            "$a = Get-Acl -LiteralPath $p; $a.SetAccessRuleProtection($true, $false); $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User; $a.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($sid, 'ReadAndExecute', 'None', 'None', 'Allow')); Set-Acl -LiteralPath $p -AclObject $a",
+        );
+        let child_rev2 = save(&child, "after-in-place", "utf8", Some(&child_rev)).unwrap();
+        assert_eq!(child_rev2, hash(b"after-in-place"));
+        // Hard link sees the new content, proving the fallback wrote in place.
+        assert_eq!(fs::read_to_string(&link).unwrap(), "after-in-place");
+
+        // 3. File grants only ReadData + WriteData (no ReadPermissions / ChangePermissions / Delete).
+        let minimal = dir.path().join("write-data-only.txt");
+        let _reset_minimal = ResetAcl(&minimal);
+        let min_rev = save(&minimal, "v1", "utf8", None).unwrap();
+        run_ps(
+            &minimal,
+            "$a = Get-Acl -LiteralPath $p; $a.SetAccessRuleProtection($true, $false); $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User; $rights = [System.Security.AccessControl.FileSystemRights]::ReadData -bor [System.Security.AccessControl.FileSystemRights]::WriteData -bor [System.Security.AccessControl.FileSystemRights]::Synchronize; $a.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($sid, $rights, 'Allow')); Set-Acl -LiteralPath $p -AclObject $a",
+        );
+        let min_rev2 = save(&minimal, "v2", "utf8", Some(&min_rev)).unwrap();
+        assert_eq!(min_rev2, hash(b"v2"));
+        assert_eq!(windows_write::read_bytes(&minimal, false).unwrap(), b"v2");
+
+        // 4. WSL path detection.
+        assert!(is_wsl_path(Path::new(r"\\wsl$\Ubuntu\etc\hosts")));
+        assert!(is_wsl_path(Path::new(r"\\wsl.localhost\Ubuntu\etc\hosts")));
+        assert!(is_wsl_path(Path::new(
+            r"\\?\UNC\wsl.localhost\Ubuntu\home\user\app.rs"
+        )));
+        assert!(!is_wsl_path(Path::new(
+            r"C:\Windows\System32\drivers\etc\hosts"
+        )));
+        assert!(!is_wsl_path(Path::new(r"\\fileserver\share\notes.txt")));
     }
     #[test]
     fn encoding_roundtrip_and_rejection() {

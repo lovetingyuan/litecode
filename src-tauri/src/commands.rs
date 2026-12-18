@@ -714,8 +714,28 @@ pub async fn save_document(
         #[cfg(windows)]
         let saved = match saved {
             Err(error) if error.code == "permissionDenied" => {
-                if elevate.unwrap_or(false) {
-                    crate::elevated_save::save(&path, &text, &encoding, revision.as_deref())
+                if crate::elevated_save::is_elevated() {
+                    files::retry_save(&path, window.label(), |retrying| {
+                        if retrying && authorize()? != path {
+                            return Err(AppError::new(
+                                "conflict",
+                                "The save destination changed. Reopen the file before saving.",
+                            ));
+                        }
+                        files::save_elevated(&path, &text, &encoding, revision.as_deref())
+                    })
+                } else if files::is_wsl_path(&path) {
+                    // Local Windows UAC cannot grant Linux permissions inside a WSL distro.
+                    Err(error)
+                } else if elevate.unwrap_or(false) {
+                    let owner = window.hwnd().ok().map(|hwnd| hwnd.0 as isize);
+                    crate::elevated_save::save(
+                        &path,
+                        &text,
+                        &encoding,
+                        revision.as_deref(),
+                        owner,
+                    )
                 } else {
                     Err(AppError::new(
                         "elevationRequired",

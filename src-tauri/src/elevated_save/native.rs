@@ -10,7 +10,9 @@ use std::{
 use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
 use windows::{
     Win32::{
-        Foundation::{HANDLE, HLOCAL, LocalFree, WAIT_TIMEOUT},
+        Foundation::{
+            HANDLE, HLOCAL, HWND, LocalFree, RPC_E_CHANGED_MODE, S_FALSE, S_OK, WAIT_TIMEOUT,
+        },
         Security::{
             Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW,
             GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_ELEVATION,
@@ -83,19 +85,32 @@ pub(super) fn server(name: &str) -> Result<NamedPipeServer> {
     Ok(result?)
 }
 
-struct Com;
+struct Com(bool);
 
-impl Drop for Com {
-    fn drop(&mut self) {
-        unsafe { CoUninitialize() };
+impl Com {
+    fn init() -> Result<Self> {
+        let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+        if hr == S_OK || hr == S_FALSE {
+            Ok(Self(true))
+        } else if hr == RPC_E_CHANGED_MODE {
+            // The worker thread already initialized COM with another concurrency model.
+            Ok(Self(false))
+        } else {
+            Err(windows_io(hr.into()).into())
+        }
     }
 }
 
-pub(super) fn launch(parent: u32, nonce: &str) -> Result<OwnedHandle> {
-    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) }
-        .ok()
-        .map_err(windows_io)?;
-    let _com = Com;
+impl Drop for Com {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe { CoUninitialize() };
+        }
+    }
+}
+
+pub(super) fn launch(parent: u32, nonce: &str, owner_hwnd: Option<isize>) -> Result<OwnedHandle> {
+    let _com = Com::init()?;
     let executable = wide(std::env::current_exe()?.as_os_str());
     // All arguments are generated numbers/hex; no file path or body is interpreted
     // by a shell, exposed in argv, or loaded from a user-writable payload file.
@@ -103,6 +118,7 @@ pub(super) fn launch(parent: u32, nonce: &str) -> Result<OwnedHandle> {
     let mut info = SHELLEXECUTEINFOW {
         cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+        hwnd: owner_hwnd.map_or(HWND::default(), |raw| HWND(raw as *mut _)),
         lpVerb: w!("runas"),
         lpFile: PCWSTR(executable.as_ptr()),
         lpParameters: PCWSTR(arguments.as_ptr()),
@@ -181,7 +197,7 @@ pub(super) fn check_server(pipe: &impl AsRawHandle, parent: u32) -> Result<Owned
     Ok(process)
 }
 
-pub(super) fn require_elevated() -> Result<()> {
+pub(super) fn is_elevated() -> Result<bool> {
     let mut token = HANDLE::default();
     unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) }
         .map_err(windows_io)?;
@@ -198,7 +214,11 @@ pub(super) fn require_elevated() -> Result<()> {
         )
     }
     .map_err(windows_io)?;
-    if elevation.TokenIsElevated == 0 {
+    Ok(elevation.TokenIsElevated != 0)
+}
+
+pub(super) fn require_elevated() -> Result<()> {
+    if !is_elevated()? {
         return Err(AppError::new(
             "elevation",
             "The administrator save process did not receive elevated permissions.",

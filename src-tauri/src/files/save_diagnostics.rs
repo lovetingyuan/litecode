@@ -13,7 +13,10 @@ use std::{
 };
 use windows::{
     Win32::{
-        Foundation::{ERROR_MORE_DATA, ERROR_SHARING_VIOLATION, ERROR_SUCCESS, WIN32_ERROR},
+        Foundation::{
+            ERROR_LOCK_VIOLATION, ERROR_MORE_DATA, ERROR_SHARING_VIOLATION, ERROR_SUCCESS,
+            ERROR_USER_MAPPED_FILE, WIN32_ERROR,
+        },
         System::RestartManager::{
             CCH_RM_SESSION_KEY, RM_PROCESS_INFO, RmEndSession, RmGetList, RmRegisterResources,
             RmStartSession,
@@ -23,6 +26,40 @@ use windows::{
 };
 
 static PROBE_RUNNING: AtomicBool = AtomicBool::new(false);
+
+fn is_transient_lock(error: &AppError) -> bool {
+    matches!(
+        error.os_error,
+        Some(code)
+            if code == ERROR_SHARING_VIOLATION.0 as i32
+                || code == ERROR_LOCK_VIOLATION.0 as i32
+                || code == ERROR_USER_MAPPED_FILE.0 as i32
+    )
+}
+
+/// Lightweight retry loop for transient sharing/lock errors without Tauri logging or async tasks.
+/// Used by the standalone elevated save helper process before Tauri is initialized.
+pub(crate) fn retry_sharing<T>(mut attempt: impl FnMut() -> Result<T>) -> Result<T> {
+    let mut delays = [50, 100, 200, 400].into_iter();
+    loop {
+        let error = match attempt() {
+            Ok(value) => return Ok(value),
+            Err(error) => error,
+        };
+        let locked = is_transient_lock(&error);
+        if locked && let Some(delay) = delays.next() {
+            thread::sleep(Duration::from_millis(delay));
+            continue;
+        }
+        if locked {
+            return Err(AppError::new(
+                "fileInUse",
+                "The file is in use. Your changes are still in the editor.",
+            ));
+        }
+        return Err(error);
+    }
+}
 
 pub(crate) fn retry<T>(
     path: &Path,
@@ -43,7 +80,7 @@ pub(crate) fn retry<T>(
             }
             Err(error) => error,
         };
-        let sharing = error.os_error == Some(ERROR_SHARING_VIOLATION.0 as i32);
+        let sharing = is_transient_lock(&error);
         if sharing && let Some(delay) = delays.next() {
             first_sharing_error.get_or_insert(error);
             thread::sleep(Duration::from_millis(delay));
