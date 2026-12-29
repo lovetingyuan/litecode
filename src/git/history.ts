@@ -1,5 +1,5 @@
 import { desktop } from "../core/bridge";
-import type { GitHistoryCommit, GitHistoryPage } from "../types/gitHistory";
+import type { GitHistoryCommit, GitHistoryPage, HistoryPeriod } from "../types/gitHistory";
 
 export const HISTORY_PAGE_SIZE = 50;
 export const HISTORY_ROW_HEIGHT = 48;
@@ -31,10 +31,11 @@ export function shouldLoadMoreHistory(
   scrollTop: number,
   viewportHeight: number,
   totalCount: number,
+  rowHeight = HISTORY_ROW_HEIGHT,
 ): boolean {
   return (
     viewportHeight > 0 &&
-    scrollTop + viewportHeight >= totalCount * HISTORY_ROW_HEIGHT - HISTORY_LOAD_THRESHOLD
+    scrollTop + viewportHeight >= totalCount * rowHeight - HISTORY_LOAD_THRESHOLD
   );
 }
 
@@ -44,4 +45,20 @@ export async function copyCommitHash(sha: string) {
   } else {
     await navigator.clipboard.writeText(sha);
   }
+}
+
+export function historyDates(period: HistoryPeriod, now = new Date()) {
+  if (!period) {
+    return { since: null, until: null };
+  }
+  const until = Math.floor(now.getTime() / 1000);
+  if (period === "month" || period === "threeMonths") {
+    const start = new Date(now);
+    // Find the target month's last day before restoring the day of the month.
+    start.setMonth(start.getMonth() - (period === "month" ? 1 : 3) + 1, 0);
+    start.setDate(Math.min(now.getDate(), start.getDate()));
+    return { since: Math.floor(start.getTime() / 1000), until };
+  }
+  const hours = { hour: 1, day: 24, threeDays: 72, week: 168 };
+  return { since: until - hours[period] * 3600, until };
 }

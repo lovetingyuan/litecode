@@ -3,16 +3,19 @@ import { errorMessage } from "../core/bridge";
 import { readGitHistory } from "../git/git";
 import {
   HISTORY_PAGE_SIZE,
+  HISTORY_ROW_HEIGHT,
+  historyDates,
   appendHistoryCommits,
   shouldKeepHistoryOnRefresh,
   shouldLoadMoreHistory,
 } from "../git/history";
 import { notifyError } from "../store/store";
-import type { GitHistoryCommit } from "../types/gitHistory";
+import type { GitHistoryCommit, GitHistoryQuery, HistoryFilters } from "../types/gitHistory";
 import type { GitRepository } from "../types/types";
 
 type UseGitHistoryOptions = Readonly<{
   repository: GitRepository;
+  filters: HistoryFilters;
   root: string | null;
   session: number | null;
   infoVersion: number;
@@ -24,7 +27,8 @@ type HistoryState = {
   contextKey: string;
   head: string | null;
   commits: GitHistoryCommit[];
-  hasMore: boolean;
+  nextSkip: number | null;
+  filter: GitHistoryQuery["filter"] | null;
   loading: boolean;
   loadingMore: boolean;
   error: string | null;
@@ -49,7 +53,8 @@ function initialHistoryState(contextKey: string): HistoryState {
     contextKey,
     head: null,
     commits: [],
-    hasMore: false,
+    nextSkip: null,
+    filter: null,
     loading: true,
     loadingMore: false,
     error: null,
@@ -68,6 +73,7 @@ function sameLoadedKey(loaded: LoadedKey | null, next: LoadedKey): boolean {
 
 export function useGitHistory({
   repository,
+  filters,
   root,
   session,
   infoVersion,
@@ -81,7 +87,9 @@ export function useGitHistory({
     repository.branch,
     repository.detached,
     repository.operation,
+    filters,
   ]);
+  const rowHeight = filters.text ? 66 : HISTORY_ROW_HEIGHT;
   const [history, setHistory] = useState<HistoryState>(() => initialHistoryState(contextKey));
   const [attempt, setAttempt] = useState(0);
   const [scrollTop, setScrollTop] = useState(0);
@@ -125,7 +133,7 @@ export function useGitHistory({
       snapshotRef.current = { contextKey, head: null, count: 0, hasError: false };
       hostRef.current?.scrollTo({ top: 0 });
       setScrollTop(0);
-      setHistory(initialHistoryState(contextKey));
+      setHistory((prev) => ({ ...initialHistoryState(contextKey), head: prev.head }));
     }
     const loadKey: LoadedKey = { contextKey, infoVersion, attempt };
     if (!active || busy || sameLoadedKey(loadedRef.current, loadKey)) {
@@ -138,7 +146,12 @@ export function useGitHistory({
       setHistory((prev) => ({ ...prev, loading: true, error: null, loadMoreError: null }));
     }
 
-    void readGitHistory(repository.path, { head: null, skip: 0, limit: HISTORY_PAGE_SIZE })
+    const filter = {
+      text: filters.text,
+      authors: filters.authors,
+      ...historyDates(filters.period),
+    };
+    void readGitHistory(repository.path, { filter, head: null, skip: 0, limit: HISTORY_PAGE_SIZE })
       .then((page) => {
         if (generation !== generationRef.current) {
           return;
@@ -146,6 +159,7 @@ export function useGitHistory({
         loadedRef.current = loadKey;
         const current = snapshotRef.current;
         if (
+          !filters.period &&
           !current.hasError &&
           current.contextKey === contextKey &&
           shouldKeepHistoryOnRefresh(current.head, current.count, page)
@@ -169,7 +183,8 @@ export function useGitHistory({
           contextKey,
           head: page.head,
           commits: page.commits,
-          hasMore: page.hasMore,
+          nextSkip: page.nextSkip,
+          filter,
           loading: false,
           loadingMore: false,
           error: null,
@@ -190,7 +205,7 @@ export function useGitHistory({
         notifyError(reason);
         setHistory((prev) => ({ ...prev, loading: false, loadingMore: false }));
       });
-  }, [active, busy, contextKey, infoVersion, attempt, repository.path]);
+  }, [active, busy, contextKey, infoVersion, attempt, repository.path, filters]);
 
   function loadMore() {
     if (
@@ -198,7 +213,9 @@ export function useGitHistory({
       busy ||
       loadingMoreRef.current ||
       history.loading ||
-      !history.hasMore ||
+      history.contextKey !== contextKey ||
+      history.nextSkip === null ||
+      !history.filter ||
       !history.head
     ) {
       return;
@@ -211,7 +228,8 @@ export function useGitHistory({
 
     void readGitHistory(repository.path, {
       head,
-      skip: existing.length,
+      skip: history.nextSkip,
+      filter: history.filter,
       limit: HISTORY_PAGE_SIZE,
     })
       .then((page) => {
@@ -229,7 +247,7 @@ export function useGitHistory({
         setHistory((prev) => ({
           ...prev,
           commits,
-          hasMore: page.hasMore && page.commits.length > 0,
+          nextSkip: page.nextSkip,
           loadingMore: false,
           loadMoreError: null,
         }));
@@ -253,9 +271,9 @@ export function useGitHistory({
     !history.loading &&
     !history.loadingMore &&
     !history.loadMoreError &&
-    history.hasMore &&
+    history.nextSkip !== null &&
     history.commits.length > 0 &&
-    shouldLoadMoreHistory(scrollTop, viewportHeight, history.commits.length);
+    shouldLoadMoreHistory(scrollTop, viewportHeight, history.commits.length, rowHeight);
 
   useEffect(() => {
     if (canAutoLoadMore) {
@@ -267,7 +285,7 @@ export function useGitHistory({
     setScrollTop(nextScrollTop);
     if (
       !history.loadMoreError &&
-      shouldLoadMoreHistory(nextScrollTop, viewportHeight, history.commits.length)
+      shouldLoadMoreHistory(nextScrollTop, viewportHeight, history.commits.length, rowHeight)
     ) {
       loadMore();
     }
@@ -279,6 +297,7 @@ export function useGitHistory({
 
   return {
     hostRef,
+    rowHeight,
     history,
     scrollTop,
     viewportHeight,

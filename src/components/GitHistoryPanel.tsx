@@ -2,11 +2,12 @@ import { useEffect, useRef, useState } from "react";
 import gitStyles from "../styles/git.module.css";
 import workbenchStyles from "../styles/workbench.module.css";
 import { visibleRange } from "../git/changes";
-import { HISTORY_ROW_HEIGHT, copyCommitHash } from "../git/history";
+import { copyCommitHash } from "../git/history";
 import { blameAge } from "../git/lineBlame";
 import { useGitHistory } from "../hooks/useGitHistory";
 import { notifyError } from "../store/store";
-import type { GitHistoryCommit } from "../types/gitHistory";
+import { GitHistoryFilters } from "./GitHistoryFilters";
+import type { GitHistoryCommit, HistoryFilters } from "../types/gitHistory";
 import type { GitRepository } from "../types/types";
 import { actionButtonClass, Icon, IconButton } from "./ui";
 
@@ -22,12 +23,14 @@ type GitHistoryPanelProps = Readonly<{
 function CommitHistoryRow({
   commit,
   index,
+  rowHeight,
   now,
   copied,
   onCopyHash,
 }: Readonly<{
   commit: GitHistoryCommit;
   index: number;
+  rowHeight: number;
   now: number;
   copied: boolean;
   onCopyHash: (sha: string) => void;
@@ -42,8 +45,8 @@ function CommitHistoryRow({
 
   return (
     <li
-      className="git-history-row absolute left-0 right-0 flex flex-col justify-center gap-[2px] h-[48px] px-3 py-[6px] border-b border-b-panel hover:bg-hover"
-      style={{ top: index * HISTORY_ROW_HEIGHT }}
+      className="git-history-row absolute left-0 right-0 flex flex-col justify-center gap-[2px] px-3 py-[6px] border-b border-b-panel hover:bg-hover"
+      style={{ top: index * rowHeight, height: rowHeight }}
       data-commit-sha={commit.sha}
     >
       <div
@@ -54,6 +57,11 @@ function CommitHistoryRow({
       >
         {summary}
       </div>
+      {commit.snippet && (
+        <div className="truncate text-muted text-[11px] leading-4" title={commit.snippet}>
+          {commit.snippet}
+        </div>
+      )}
       <div className="flex items-center justify-between gap-2 text-[11px] leading-[16px] text-muted">
         <span className="flex items-center gap-1 min-w-0">
           <span className="truncate" title={author}>
@@ -125,8 +133,9 @@ function HistoryFooter({
 }
 
 export function GitHistoryPanel(props: GitHistoryPanelProps) {
-  const { hostRef, history, scrollTop, viewportHeight, handleScroll, loadMore, retry } =
-    useGitHistory(props);
+  const [filters, setFilters] = useState<HistoryFilters>({ text: "", authors: [], period: "" });
+  const { hostRef, rowHeight, history, scrollTop, viewportHeight, handleScroll, loadMore, retry } =
+    useGitHistory({ ...props, filters });
   const [now, setNow] = useState(Date.now);
   const [copiedSha, setCopiedSha] = useState<string | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -149,12 +158,7 @@ export function GitHistoryPanel(props: GitHistoryPanelProps) {
       .catch((reason) => notifyError(reason));
   }
 
-  const range = visibleRange(
-    history.commits.length,
-    scrollTop,
-    viewportHeight || 260,
-    HISTORY_ROW_HEIGHT,
-  );
+  const range = visibleRange(history.commits.length, scrollTop, viewportHeight || 260, rowHeight);
 
   let body;
   if (history.loading && history.commits.length === 0) {
@@ -182,7 +186,7 @@ export function GitHistoryPanel(props: GitHistoryPanelProps) {
         className={`git-empty py-[25px] px-[14px] text-center text-muted text-[12px] ${gitStyles["git-empty"]}`}
       >
         <Icon name="history" />
-        <p>No commits yet.</p>
+        <p>{history.head ? "No matching commits" : "No commits yet."}</p>
       </div>
     );
   } else {
@@ -190,7 +194,7 @@ export function GitHistoryPanel(props: GitHistoryPanelProps) {
       <>
         <ul
           className="relative m-0 p-0 list-none"
-          style={{ height: history.commits.length * HISTORY_ROW_HEIGHT }}
+          style={{ height: history.commits.length * rowHeight }}
           aria-label="Commit history"
         >
           {history.commits.slice(range.first, range.end).map((commit, offset) => (
@@ -198,6 +202,7 @@ export function GitHistoryPanel(props: GitHistoryPanelProps) {
               key={commit.sha}
               commit={commit}
               index={range.first + offset}
+              rowHeight={rowHeight}
               now={now}
               copied={copiedSha === commit.sha}
               onCopyHash={handleCopyHash}
@@ -215,14 +220,24 @@ export function GitHistoryPanel(props: GitHistoryPanelProps) {
 
   return (
     <div
-      ref={hostRef}
       id="git-panel-history"
       role="tabpanel"
       aria-labelledby="git-tab-history"
-      className="git-panel-content overflow-auto flex-1 min-h-0 pb-[18px]"
-      onScroll={(event) => handleScroll(event.currentTarget.scrollTop)}
+      className="flex flex-col flex-1 min-h-0 min-w-0"
     >
-      {body}
+      <GitHistoryFilters
+        repository={props.repository.path}
+        head={history.head}
+        filters={filters}
+        onChange={setFilters}
+      />
+      <div
+        ref={hostRef}
+        className="git-panel-content overflow-auto flex-1 min-h-0 pb-[18px]"
+        onScroll={(event) => handleScroll(event.currentTarget.scrollTop)}
+      >
+        {body}
+      </div>
     </div>
   );
 }

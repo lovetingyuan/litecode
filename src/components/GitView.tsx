@@ -794,6 +794,13 @@ export function GitView() {
             )}
             {tab === "history" && (
               <GitHistoryPanel
+                key={JSON.stringify([
+                  root,
+                  git.session,
+                  repository.path,
+                  repository.branch,
+                  repository.detached,
+                ])}
                 repository={repository}
                 root={root}
                 session={git.session}
