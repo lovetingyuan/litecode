@@ -1,4 +1,5 @@
 import { Popover } from "@base-ui/react/popover";
+import { Select } from "@base-ui/react/select";
 import { useEffect, useState } from "react";
 import { errorMessage } from "../core/bridge";
 import { readGitHistoryAuthors } from "../git/git";
@@ -89,22 +90,15 @@ function AuthorPicker({
         <Popover.Positioner className="z-90" align="start" sideOffset={4} collisionPadding={8}>
           <Popover.Popup className="flex flex-col gap-1 w-[280px] max-w-[var(--available-width)] max-h-[min(360px,var(--available-height))] p-2 bg-widget border border-strong text-foreground rounded-[4px] shadow-lg text-[12px] outline-none">
             <Popover.Title className="sr-only">Filter by author</Popover.Title>
-            <div className="flex items-center gap-1">
+            <div className="relative flex items-center">
               <input
+                type="search"
                 className={inputClass}
                 placeholder="Find author or email"
                 aria-label="Find author or email"
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
               />
-              <button
-                type="button"
-                disabled={!selected.length}
-                className="shrink-0 px-1 hover:underline disabled:opacity-50"
-                onClick={() => onChange([])}
-              >
-                Clear
-              </button>
             </div>
             <div className="min-h-0 overflow-auto">
               {error && <p role="alert">{error}</p>}
@@ -120,6 +114,7 @@ function AuthorPicker({
                   >
                     <input
                       type="checkbox"
+                      className="size-[13px] shrink-0"
                       checked={checked}
                       onChange={() =>
                         onChange(
@@ -129,13 +124,11 @@ function AuthorPicker({
                         )
                       }
                     />
-                    <span className="min-w-0">
-                      <span className="block truncate" title={author.name}>
-                        {author.name || "Unknown author"}
-                      </span>
-                      <span className="block truncate text-muted text-[11px]" title={author.email}>
-                        {author.email}
-                      </span>
+                    <span className="truncate shrink-0 max-w-[75%]" title={author.name}>
+                      {author.name || "Unknown author"}
+                    </span>
+                    <span className="truncate text-muted text-[11px]" title={author.email}>
+                      {author.email}
                     </span>
                   </label>
                 );
@@ -188,26 +181,41 @@ export function GitHistoryFilters({
           selected={filters.authors}
           onChange={(authors) => onChange({ ...filters, authors })}
         />
-        <label className={buttonClass}>
-          <Icon name="calendar" />
-          <select
-            aria-label="Filter by date"
-            className="min-w-0 truncate bg-transparent cursor-pointer [&>option]:bg-widget"
-            value={filters.period}
-            onChange={(event) => {
-              const period = periods.find((item) => item.value === event.target.value);
-              if (period) {
-                onChange({ ...filters, period: period.value });
-              }
-            }}
-          >
-            {periods.map(({ value, label }) => (
-              <option key={value} value={value}>
-                {label}
-              </option>
-            ))}
-          </select>
-        </label>
+        <Select.Root<HistoryPeriod>
+          items={periods}
+          value={filters.period}
+          onValueChange={(period) => onChange({ ...filters, period: period ?? "" })}
+        >
+          <Select.Trigger className={buttonClass} title="Filter by date">
+            <Icon name="calendar" />
+            <Select.Value className="truncate" />
+            <Icon name="chevron-down" />
+          </Select.Trigger>
+          <Select.Portal>
+            <Select.Positioner
+              className="z-90"
+              align="start"
+              alignItemWithTrigger={false}
+              sideOffset={4}
+              collisionPadding={8}
+            >
+              <Select.Popup className="min-w-[var(--anchor-width)] max-h-[var(--available-height)] overflow-y-auto p-1 bg-widget border border-strong text-foreground rounded-[4px] shadow-lg text-[12px] outline-none">
+                {periods.map(({ value, label }) => (
+                  <Select.Item
+                    key={value}
+                    value={value}
+                    className="flex items-center gap-2 h-6 px-2 rounded-[3px] cursor-pointer outline-none data-highlighted:bg-hover"
+                  >
+                    <Select.ItemText>{label}</Select.ItemText>
+                    <Select.ItemIndicator className="ml-auto">
+                      <Icon name="check" />
+                    </Select.ItemIndicator>
+                  </Select.Item>
+                ))}
+              </Select.Popup>
+            </Select.Positioner>
+          </Select.Portal>
+        </Select.Root>
         <IconButton
           icon="clear-all"
           label="Clear all"
